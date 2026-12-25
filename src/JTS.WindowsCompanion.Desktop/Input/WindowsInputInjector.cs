@@ -160,7 +160,7 @@ public sealed class WindowsInputInjector
                     MovePointer(x, y, observed.MonitorBounds);
                 }
 
-                var delta = ReadRequiredInt32(body, "delta");
+                var delta = ReadOptionalInt32(body, "delta") ?? 0;
                 if (delta is < -12_000 or > 12_000)
                 {
                     throw new DesktopOperationException(DesktopErrorCodes.RequestInvalid, "Scroll delta is out of range.");
@@ -395,12 +395,48 @@ public sealed class WindowsInputInjector
 
     private static int ReadRequiredInt32(JsonElement body, string key)
     {
-        if (!body.TryGetProperty(key, out var prop) || prop.ValueKind != JsonValueKind.Number || !prop.TryGetInt32(out var value))
+        if (!body.TryGetProperty(key, out var prop) || !TryGetExactInt32(prop, out var value))
         {
             throw new DesktopOperationException(DesktopErrorCodes.RequestInvalid, $"Property '{key}' must be an integer.");
         }
 
         return value;
+    }
+
+    private static int? ReadOptionalInt32(JsonElement body, string key)
+    {
+        if (!body.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (!TryGetExactInt32(prop, out var value))
+        {
+            throw new DesktopOperationException(DesktopErrorCodes.RequestInvalid, $"Property '{key}' must be an integer.");
+        }
+
+        return value;
+    }
+
+    private static bool TryGetExactInt32(JsonElement element, out int value)
+    {
+        if (element.ValueKind != JsonValueKind.Number)
+        {
+            value = 0;
+            return false;
+        }
+
+        var raw = element.GetRawText();
+        foreach (var ch in raw)
+        {
+            if (ch is '.' or 'e' or 'E')
+            {
+                value = 0;
+                return false;
+            }
+        }
+
+        return element.TryGetInt32(out value);
     }
 
     private static bool ReadRequiredBoolean(JsonElement body, string key)

@@ -268,8 +268,9 @@ public sealed class InteractiveUserOperationsHost : IDesktopUserOperationsDispat
                     var maxDepth = ReadOptionalInt32(body, "maximumDepth") ?? 8;
                     var maxNodes = ReadOptionalInt32(body, "maximumNodes") ?? 2_000;
                     var snapshot = await _uiAutomation.SnapshotAsync(maxDepth, maxNodes, cancellationToken).ConfigureAwait(false);
+                    var sanitizedSnapshot = snapshot with { Root = SanitizeUiaElement(snapshot.Root) };
                     var observationId = IssueUiaObservation(request.Generation, identity.SessionId);
-                    return BuildUserResponse(identity, snapshot, observationId);
+                    return BuildUserResponse(identity, sanitizedSnapshot, observationId);
                 }
 
                 case "find":
@@ -288,8 +289,9 @@ public sealed class InteractiveUserOperationsHost : IDesktopUserOperationsDispat
                         throw new DesktopOperationException(DesktopErrorCodes.UiaElementNotFound, "UI Automation element was not found.");
                     }
 
+                    var sanitizedElements = elements.Select(SanitizeUiaElement).ToArray();
                     var observationId = IssueUiaObservation(request.Generation, identity.SessionId);
-                    return BuildUserResponse(identity, elements, observationId);
+                    return BuildUserResponse(identity, sanitizedElements, observationId);
                 }
 
                 case "wait":
@@ -302,8 +304,9 @@ public sealed class InteractiveUserOperationsHost : IDesktopUserOperationsDispat
                     var selector = ReadSelector(body);
                     var timeoutMs = ReadOptionalInt32(body, "timeoutMilliseconds") ?? 30_000;
                     var element = await _uiAutomation.WaitAsync(selector, TimeSpan.FromMilliseconds(timeoutMs), cancellationToken).ConfigureAwait(false);
+                    var sanitizedElement = SanitizeUiaElement(element);
                     var observationId = IssueUiaObservation(request.Generation, identity.SessionId);
-                    return BuildUserResponse(identity, element, observationId);
+                    return BuildUserResponse(identity, sanitizedElement, observationId);
                 }
 
                 case "invoke":
@@ -662,6 +665,144 @@ public sealed class InteractiveUserOperationsHost : IDesktopUserOperationsDispat
                 _uiaObservations.Remove(key);
             }
         }
+    }
+
+    public const int MaximumUiaTextCodeUnits = 4096;
+
+    internal static UiaElement SanitizeUiaElement(UiaElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+
+        var runtimeId = SanitizeBoundedUiaText(element.RuntimeId) ?? "0";
+        var automationId = SanitizeBoundedUiaText(element.AutomationId);
+        var name = SanitizeBoundedUiaText(element.Name);
+        var controlType = SanitizeBoundedUiaText(element.ControlType) ?? "Custom";
+
+        IReadOnlyList<UiaElement> sanitizedChildren;
+        if (element.Children is null || element.Children.Count == 0)
+        {
+            sanitizedChildren = [];
+        }
+        else
+        {
+            var list = new UiaElement[element.Children.Count];
+            for (var i = 0; i < element.Children.Count; i++)
+            {
+                list[i] = SanitizeUiaElement(element.Children[i]);
+            }
+
+            sanitizedChildren = list;
+        }
+
+        return new UiaElement(
+            RuntimeId: runtimeId,
+            AutomationId: automationId,
+            Name: name,
+            ControlType: controlType,
+            ProcessId: element.ProcessId,
+            IsEnabled: element.IsEnabled,
+            IsOffscreen: element.IsOffscreen,
+            Bounds: SanitizeBounds(element.Bounds),
+            Children: sanitizedChildren);
+    }
+
+    internal static string? SanitizeBoundedUiaText(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        var needsSanitize = value.Length > MaximumUiaTextCodeUnits;
+        if (!needsSanitize)
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                var ch = value[i];
+                if (ch == '\0')
+                {
+                    needsSanitize = true;
+                    break;
+                }
+
+                if (char.IsHighSurrogate(ch))
+                {
+                    if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                    {
+                        needsSanitize = true;
+                        break;
+                    }
+
+                    i++;
+                }
+                else if (char.IsLowSurrogate(ch))
+                {
+                    needsSanitize = true;
+                    break;
+                }
+            }
+        }
+
+        if (!needsSanitize)
+        {
+            return value;
+        }
+
+        var builder = new System.Text.StringBuilder(Math.Min(value.Length, MaximumUiaTextCodeUnits));
+        for (var i = 0; i < value.Length && builder.Length < MaximumUiaTextCodeUnits; i++)
+        {
+            var ch = value[i];
+            if (ch == '\0')
+            {
+                continue;
+            }
+
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    // Avoid splitting a UTF-16 surrogate pair across the 4096 code-unit boundary.
+                    if (builder.Length + 2 > MaximumUiaTextCodeUnits)
+                    {
+                        break;
+                    }
+
+                    builder.Append(ch);
+                    builder.Append(value[i + 1]);
+                    i++;
+                }
+                else
+                {
+                    builder.Append('\uFFFD');
+                }
+            }
+            else if (char.IsLowSurrogate(ch))
+            {
+                builder.Append('\uFFFD');
+            }
+            else
+            {
+                builder.Append(ch);
+            }
+        }
+
+        return builder.Length == 0 ? null : builder.ToString();
+    }
+
+    private static UiaBounds SanitizeBounds(UiaBounds? bounds)
+    {
+        if (bounds is null
+            || !double.IsFinite(bounds.X)
+            || !double.IsFinite(bounds.Y)
+            || !double.IsFinite(bounds.Width)
+            || !double.IsFinite(bounds.Height)
+            || bounds.Width < 0
+            || bounds.Height < 0)
+        {
+            return new UiaBounds(0, 0, 0, 0);
+        }
+
+        return bounds;
     }
 
     private static Dictionary<string, object?> BuildUserResponse(

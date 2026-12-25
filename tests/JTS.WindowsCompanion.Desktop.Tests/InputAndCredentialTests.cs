@@ -141,6 +141,60 @@ public sealed class InputAndCredentialTests
             1,
             now));
         Assert.Equal(DesktopErrorCodes.RequestInvalid, tooLongEx.ErrorCode);
+
+        // Trackpad/horizontal scroll without "delta" key (Mac CompanionDesktopWorkspace.swift omits delta when 0)
+        // moves pointer cleanly and skips SendMouseWheel without throwing!
+        var eventsBeforeScroll = backend.Events.Count;
+        var obsZeroScroll = Guid.NewGuid();
+        ledger.Record(obsZeroScroll, Guid.NewGuid(), gen, 1, rightMonitor, now);
+        injector.ExecuteAction(
+            DesktopEnvelope.ToBodyElement(new { observationID = obsZeroScroll.ToString("D"), kind = "scroll", x = 100, y = 200 }),
+            gen,
+            1,
+            now);
+        var newScrollEvents = backend.Events.Skip(eventsBeforeScroll).ToArray();
+        Assert.Contains(newScrollEvents, e => e.StartsWith("move:", StringComparison.Ordinal));
+        Assert.DoesNotContain(newScrollEvents, e => e.StartsWith("wheel:", StringComparison.Ordinal));
+
+        // Non-integer or out-of-range scroll delta is still rejected.
+        var obsBadDelta = Guid.NewGuid();
+        ledger.Record(obsBadDelta, Guid.NewGuid(), gen, 1, rightMonitor, now);
+        Assert.Throws<DesktopOperationException>(() => injector.ExecuteAction(
+            DesktopEnvelope.ToBodyElement(new { observationID = obsBadDelta.ToString("D"), kind = "scroll", delta = 12_001 }),
+            gen,
+            1,
+            now));
+    }
+
+    [Fact]
+    public void ExecuteAction_ScrollWithoutDeltaKey_AcceptsOmittedZeroDeltaFromMacTrackpadAndRejectsFractionalDelta()
+    {
+        var ledger = new ObservationLedger();
+        var journal = new HeldInputJournal();
+        var backend = new RecordingInputBackend();
+        var injector = new WindowsInputInjector(ledger, journal, backend);
+
+        var gen = Guid.NewGuid();
+        var bounds = new DesktopMonitorBounds(0, 0, 1920, 1080);
+        var now = DateTimeOffset.UtcNow;
+
+        var obs1 = Guid.NewGuid();
+        ledger.Record(obs1, Guid.NewGuid(), gen, 1, bounds, now);
+        injector.ExecuteAction(
+            DesktopEnvelope.ToBodyElement(new { observationID = obs1.ToString("D"), kind = "scroll", x = 320, y = 240 }),
+            gen,
+            1,
+            now);
+        Assert.NotNull(backend.LastNormalizedMove);
+        Assert.DoesNotContain(backend.Events, e => e.StartsWith("wheel:", StringComparison.Ordinal));
+
+        var obsFloat = Guid.NewGuid();
+        ledger.Record(obsFloat, Guid.NewGuid(), gen, 1, bounds, now);
+        using var floatDoc = System.Text.Json.JsonDocument.Parse(
+            $"{{\"observationID\":\"{obsFloat:D}\",\"kind\":\"scroll\",\"x\":10,\"y\":10,\"delta\":1.5}}");
+        var floatEx = Assert.Throws<DesktopOperationException>(() =>
+            injector.ExecuteAction(floatDoc.RootElement, gen, 1, now));
+        Assert.Equal(DesktopErrorCodes.RequestInvalid, floatEx.ErrorCode);
     }
 
     [Fact]

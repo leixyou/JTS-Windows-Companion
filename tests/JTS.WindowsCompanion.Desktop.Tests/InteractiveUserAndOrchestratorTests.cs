@@ -115,6 +115,52 @@ public sealed class InteractiveUserAndOrchestratorTests
         Assert.Equal(JsonValueKind.Array, findReply.Body.GetProperty("result").ValueKind);
         Assert.Equal(1, findReply.Body.GetProperty("result").GetArrayLength());
 
+        // 4b. user.uia recursively sanitizes >4096 UTF-16 code units, embedded NULs, and surrogate-pair boundaries at index 4095!
+        //     4095 'A' chars + NUL + "🚀" (2 UTF-16 code units: high surrogate at 4095, low at 4096) + trailing text:
+        //     NUL is stripped, and "🚀" must NOT be split at index 4095, yielding exact 4095 'A' chars and valid strict UTF-8 wire encoding!
+        var boundaryName = new string('A', 4095) + "\0🚀trailing";
+        var exactFitEmojiName = new string('B', 4094) + "\0🚀trailing";
+        var dirtyChild = new UiaElement(
+            RuntimeId: "42\0.2",
+            AutomationId: "\0\0",
+            Name: exactFitEmojiName,
+            ControlType: "Edit\0",
+            ProcessId: 4242,
+            IsEnabled: true,
+            IsOffscreen: false,
+            Bounds: new UiaBounds(0, 0, 50, 20),
+            Children: []);
+        fakeUia.CustomRoot = new UiaElement(
+            RuntimeId: "42.1",
+            AutomationId: "Doc_" + new string('X', 5000),
+            Name: boundaryName,
+            ControlType: "Document",
+            ProcessId: 4242,
+            IsEnabled: true,
+            IsOffscreen: false,
+            Bounds: new UiaBounds(0, 0, 500, 400),
+            Children: [dirtyChild]);
+
+        var sanitizedSnap = await host.DispatchAsync(
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "user.uia", generation, 2, new { method = "snapshot" }),
+            CancellationToken.None);
+        // Verify full wire round-trip (proving strict UTF-8 without lone surrogates or NULs).
+        var wireSanitized = DesktopEnvelopeWire.DecodeFrame(DesktopEnvelopeWire.EncodeFrame(sanitizedSnap));
+        var rootJson = wireSanitized.Body.GetProperty("result").GetProperty("root");
+        var sanitizedRootName = rootJson.GetProperty("name").GetString()!;
+        Assert.Equal(4095, sanitizedRootName.Length);
+        Assert.Equal(new string('A', 4095), sanitizedRootName);
+        Assert.Equal(4096, rootJson.GetProperty("automationId").GetString()!.Length);
+
+        var childJson = rootJson.GetProperty("children")[0];
+        Assert.Equal("42.2", childJson.GetProperty("runtimeId").GetString());
+        Assert.False(childJson.TryGetProperty("automationId", out var childAutoProp) && childAutoProp.ValueKind != JsonValueKind.Null);
+        Assert.Equal("Edit", childJson.GetProperty("controlType").GetString());
+        var childName = childJson.GetProperty("name").GetString()!;
+        Assert.Equal(4096, childName.Length);
+        Assert.EndsWith("🚀", childName, StringComparison.Ordinal);
+        fakeUia.CustomRoot = null;
+
         // 5. user.command rejects requiresElevation with DESKTOP_ELEVATION_LEASE_UNAVAILABLE, and runs real PowerShell in default 'shared' root!
         var elevRejected = await host.DispatchAsync(
             DesktopEnvelope.CreateRequest(
@@ -378,6 +424,8 @@ public sealed class InteractiveUserAndOrchestratorTests
     {
         public int InvokeCount { get; private set; }
 
+        public UiaElement? CustomRoot { get; set; }
+
         private static readonly UiaElement SampleElement = new(
             RuntimeId: "42.1",
             AutomationId: "OkButton",
@@ -390,10 +438,10 @@ public sealed class InteractiveUserAndOrchestratorTests
             Children: []);
 
         public ValueTask<UiaSnapshot> SnapshotAsync(int maximumDepth, int maximumNodes, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new UiaSnapshot(SampleElement, Truncated: false, NodeCount: 1));
+            ValueTask.FromResult(new UiaSnapshot(CustomRoot ?? SampleElement, Truncated: false, NodeCount: CustomRoot is null ? 1 : 2));
 
         public ValueTask<IReadOnlyList<UiaElement>> FindAsync(UiaSelector selector, int maximumResults, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<IReadOnlyList<UiaElement>>([SampleElement]);
+            ValueTask.FromResult<IReadOnlyList<UiaElement>>([CustomRoot ?? SampleElement]);
 
         public ValueTask InvokeAsync(UiaSelector selector, CancellationToken cancellationToken)
         {
