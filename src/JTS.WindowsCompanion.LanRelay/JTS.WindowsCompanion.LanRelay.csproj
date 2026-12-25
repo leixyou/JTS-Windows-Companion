@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>JTS.WindowsCompanion.LanRelay</RootNamespace>
+    <AssemblyName>JTS.WindowsCompanion.LanRelay</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../JTS.WindowsCompanion.Relay/JTS.WindowsCompanion.Relay.csproj" />
+    <ProjectReference Include="../JTS.WindowsCompanion.Runtime/JTS.WindowsCompanion.Runtime.csproj" />
+    <InternalsVisibleTo Include="JTS.WindowsCompanion.LanRelay.Tests" />
+    <InternalsVisibleTo Include="JTS.WindowsCompanion.AuthorityService" />
+  </ItemGroup>
+</Project>
