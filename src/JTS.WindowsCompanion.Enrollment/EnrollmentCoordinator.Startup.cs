@@ -10,11 +10,13 @@ public sealed partial class EnrollmentCoordinator
 {
     /// <summary>Run before constructing any control host or executor. No network, process launch, pairing approval or success receipt.</summary>
     public static void PrepareStartup(string path, string origin, string deviceId, ITaskPayloadProtector protector,
-        Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants)
-        => PrepareStartupCore(path, origin, deviceId, protector, checkPath, pairings, grants, TimeProvider.System, null);
+        Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants,
+        DurableDesktopGrantStore? desktopGrants = null)
+        => PrepareStartupCore(path, origin, deviceId, protector, checkPath, pairings, grants, TimeProvider.System, null, desktopGrants);
 
     internal static void PrepareStartupCore(string path, string origin, string deviceId, ITaskPayloadProtector protector,
-        Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants, TimeProvider clock, Action<string>? checkpoint)
+        Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants, TimeProvider clock,
+        Action<string>? checkpoint, DurableDesktopGrantStore? desktopGrants = null)
     {
         origin = EnrollmentCode.CanonicalOrigin(origin);
         if (pairings.LocalDeviceId != deviceId) throw new EnrollmentException("ENROLLMENT_IDENTITY_MISMATCH");
@@ -28,7 +30,7 @@ public sealed partial class EnrollmentCoordinator
             var legacy = a.Confirmation is null;
             var pending = a with { State = "revoking", SecretBase64 = "", ErrorCode = legacy ? "ENROLLMENT_LEGACY_CONFIRMATION_REQUIRED" : a.ErrorCode };
             attempts.Save(pending); checkpoint?.Invoke("startup-revocation-journaled");
-            RevokePersistedEpoch(pairings, grants, request.ControllerDeviceID, request.PairingID, request.GrantID, checkpoint);
+            RevokePersistedEpoch(pairings, grants, desktopGrants, request.ControllerDeviceID, request.PairingID, request.GrantID, checkpoint);
             // Legacy unsigned authorization is permanently retired. A new code preserves the Windows identity but uses fresh grant IDs.
             if (legacy) attempts.Save(pending with { State = "revoked" });
         }
@@ -41,7 +43,7 @@ public sealed partial class EnrollmentCoordinator
                 var (attempt, _) = MatchRevocation(request, attempts, pairings);
                 if (attempt is not null && attempt.State != "revoked")
                     attempts.Save(attempt with { State = "revoking", SecretBase64 = "", ErrorCode = "ENROLLMENT_REVOCATION_PENDING" });
-                RevokePersistedEpoch(pairings, grants, request.ControllerDeviceId, RevocationRequest.Id(request.PairingId), RevocationRequest.Id(request.GrantId), checkpoint);
+                RevokePersistedEpoch(pairings, grants, desktopGrants, request.ControllerDeviceId, RevocationRequest.Id(request.PairingId), RevocationRequest.Id(request.GrantId), checkpoint);
                 // Live cancellation/drain still occurs after startup. Do not create or deliver a completion in this phase.
             }
             catch (Exception e) when (e is EnrollmentException or CryptographicException)
@@ -50,7 +52,7 @@ public sealed partial class EnrollmentCoordinator
     }
 
     private static void RevokePersistedEpoch(DurableRelayPairingStore pairings, DurableControlGrantStore grants,
-        string owner, Guid epoch, Guid grant, Action<string>? checkpoint)
+        DurableDesktopGrantStore? desktopGrants, string owner, Guid epoch, Guid grant, Action<string>? checkpoint)
     {
         var record = FindEpoch(pairings, epoch);
         var current = pairings.FindAsync(owner).GetAwaiter().GetResult();
@@ -60,6 +62,11 @@ public sealed partial class EnrollmentCoordinator
         checkpoint?.Invoke("startup-pairing-revoked");
         grants.RevokeAsync(owner, grant, CancellationToken.None).GetAwaiter().GetResult();
         checkpoint?.Invoke("startup-grant-revoked");
+        if (desktopGrants is not null)
+        {
+            desktopGrants.RevokeByOwnerOrPairing(owner, epoch);
+            checkpoint?.Invoke("startup-desktop-grant-revoked");
+        }
     }
 
     private static RelayPairingRecord? FindEpoch(DurableRelayPairingStore pairings, Guid epoch)

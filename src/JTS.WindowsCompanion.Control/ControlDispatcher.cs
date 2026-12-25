@@ -57,8 +57,13 @@ internal sealed class ControlDispatcher(CompanionControlHost host, DurableJobSto
         if (op == ControlOperation.Status)
         {
             ControlWire.Fields(args);
-            return new { capabilities = grant.CapabilityNames, maximumPayloadBytes = ControlWire.MaximumPayloadBytes,
+            return new { capabilities = host.GetCapabilities(grant), maximumPayloadBytes = ControlWire.MaximumPayloadBytes,
                 maximumOutputChunkBytes = ControlWire.MaximumOutputChunkBytes };
+        }
+        if (op == ControlOperation.AuthorizeDesktop)
+        {
+            var handler = host.DesktopAuthorization ?? throw new ControlProtocolException("CONTROL_GRANT_REJECTED");
+            return await handler.AuthorizeAsync(owner, grantId, args, token).ConfigureAwait(false);
         }
         if (op == ControlOperation.Submit)
         {

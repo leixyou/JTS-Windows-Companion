@@ -92,14 +92,14 @@ public sealed class RelayControlServiceTests
     [Fact]
     public async Task PerPeerCapacityDefersWithoutBurningOffersOrBlockingPolling()
     {
-        await using var f = new RelayServiceFixture(); var offers = Enumerable.Range(0, 6).Select(_ => f.Offer()).ToArray();
+        await using var f = new RelayServiceFixture(); var offers = Enumerable.Range(0, 8).Select(_ => f.Offer()).ToArray();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         f.Connector.Poll = _ => Task.FromResult<IReadOnlyList<RelayChannelOffer>>(offers);
         f.Connector.Serve = (_, _, token) => release.Task.WaitAsync(token);
         _ = f.Start(); await RelayServiceFixture.Until(() => f.Connector.PollCount >= 3);
-        Assert.Equal(4, f.Connector.Served.Count); release.SetResult();
-        await RelayServiceFixture.Until(() => f.Connector.Served.Count == 6);
-        Assert.Equal(6, f.Connector.Served.Distinct().Count());
+        Assert.Equal(6, f.Connector.Served.Count); release.SetResult();
+        await RelayServiceFixture.Until(() => f.Connector.Served.Count == 8);
+        Assert.Equal(8, f.Connector.Served.Distinct().Count());
     }
 
     [Fact]

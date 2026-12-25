@@ -30,7 +30,12 @@ public sealed partial class CompanionRelayControlService
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 token.ThrowIfCancellationRequested(); _stop.Token.ThrowIfCancellationRequested();
-                if (_revoked.Contains(owner)) _activatedEpochs[owner] = pairingId;
+                if (_revoked.Contains(owner))
+                {
+                    _activatedEpochs[owner] = pairingId;
+                    _revokedPairingIds.Remove(owner);
+                    _desktopBrokerDrainedPeers.Remove(owner);
+                }
             }
         }
         finally { _pairingLifecycle.Release(); }
