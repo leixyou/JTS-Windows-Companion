@@ -159,6 +159,173 @@ public sealed class RelayControlClientTests
         Assert.Equal(1, calls);
     }
 
+    [Fact]
+    public async Task ProbeInfoRemainsFrozenAtExactThreeLegacyLanes()
+    {
+        using var certificate = TransportFixture.Certificate("companion");
+        using var fourLaneInfoClient = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((request, _) =>
+            {
+                Assert.Equal("/v1/info", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(Json(new { protocolVersion = 1, lanes = new[] { "control", "file", "rdp", "desktop" } }));
+            }, autoInfo: false), TimeProvider.System);
+        var error = await Assert.ThrowsAsync<RelayProtocolException>(() => fourLaneInfoClient.ProbeAsync());
+        Assert.Equal("RELAY_LANES_UNSUPPORTED", error.Code);
+
+        using var validThreeLaneClient = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((request, _) =>
+            {
+                Assert.Equal("/v1/info", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(Json(new { protocolVersion = 1, lanes = new[] { "rdp", "control", "file" } }));
+            }, autoInfo: false), TimeProvider.System);
+        await validThreeLaneClient.ProbeAsync();
+    }
+
+    [Fact]
+    public async Task DesktopLaneSessionsAndPollOffersParseAndBindCleanly()
+    {
+        using var certificate = TransportFixture.Certificate("controller");
+        var identity = new RelayEndpointIdentity(certificate);
+        var companion = new string('b', 64);
+        var sessionId = Guid.NewGuid().ToString("D");
+        var ticket = new string('Y', 43);
+        string? requestedLane = null;
+        using var controllerClient = new RelayControlClient(new Uri("https://relay.example/"), identity,
+            new TestHandler(async (request, token) =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/v1/challenges")
+                {
+                    return Json(new
+                    {
+                        challengeId = Guid.NewGuid().ToString("D"),
+                        nonceBase64 = Convert.ToBase64String(new byte[32]),
+                        expiresAtUnixSeconds = DateTimeOffset.UtcNow.AddSeconds(60).ToUnixTimeSeconds(),
+                    });
+                }
+                Assert.Equal("/v1/sessions", request.RequestUri.AbsolutePath);
+                using var outer = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(token));
+                using var payload = JsonDocument.Parse(Convert.FromBase64String(outer.RootElement.GetProperty("payloadBase64").GetString()!));
+                requestedLane = payload.RootElement.GetProperty("lane").GetString();
+                return Json(new
+                {
+                    sessionId,
+                    ticket,
+                    expiresAtUnixSeconds = DateTimeOffset.UtcNow.AddSeconds(60).ToUnixTimeSeconds(),
+                    channelPath = "/v1/channel",
+                });
+            }), TimeProvider.System);
+
+        var sessionOffer = await controllerClient.RequestSessionAsync(companion, RelayLane.Desktop);
+        Assert.Equal("desktop", requestedLane);
+        Assert.Equal(RelayLane.Desktop, sessionOffer.Binding.Lane);
+        Assert.Equal(identity.DeviceId, sessionOffer.Binding.ControllerDeviceId);
+        Assert.Equal(companion, sessionOffer.Binding.CompanionDeviceId);
+
+        using var companionClient = Client(identity, new
+        {
+            offers = new[]
+            {
+                new
+                {
+                    sessionId,
+                    lane = "desktop",
+                    controllerDeviceId = companion,
+                    ticket,
+                    expiresAtUnixSeconds = DateTimeOffset.UtcNow.AddSeconds(60).ToUnixTimeSeconds(),
+                    channelPath = "/v1/channel",
+                },
+            },
+        });
+        var polled = Assert.Single(await companionClient.PollAsync());
+        Assert.Equal(RelayLane.Desktop, polled.Binding.Lane);
+    }
+
+    [Fact]
+    public async Task ProbeCapabilitiesAcceptsValidDesktopV1AndAdditivePayloads()
+    {
+        using var certificate = TransportFixture.Certificate("companion");
+        using var client = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((request, _) =>
+            {
+                Assert.Equal("/v1/capabilities", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(Json(new
+                {
+                    protocolVersion = 1,
+                    extensions = new[] { "desktop-v1", "telemetry-2" },
+                    lanes = new[] { "control", "file", "rdp", "desktop" },
+                    desktopMaximumBufferedBytes = 16384,
+                    desktopBytesPerSecond = 4194304,
+                }));
+            }, autoInfo: false), TimeProvider.System);
+
+        var capabilities = await client.ProbeCapabilitiesAsync();
+        Assert.Equal(1, capabilities.ProtocolVersion);
+        Assert.Equal(new[] { "desktop-v1", "telemetry-2" }, capabilities.Extensions);
+        Assert.Equal(new[] { RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop }, capabilities.Lanes);
+        Assert.Equal(16384, capabilities.DesktopMaximumBufferedBytes);
+        Assert.Equal(4194304, capabilities.DesktopBytesPerSecond);
+
+        using var boundaryClient = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((_, _) => Task.FromResult(Json(new
+            {
+                protocolVersion = 1,
+                extensions = new[] { "future-ext-1" },
+                lanes = new[] { "control", "file", "rdp" },
+                desktopMaximumBufferedBytes = 65536,
+                desktopBytesPerSecond = 16384,
+            })), autoInfo: false), TimeProvider.System);
+        var threeLaneCap = await boundaryClient.ProbeCapabilitiesAsync();
+        Assert.Equal(new[] { "future-ext-1" }, threeLaneCap.Extensions);
+        Assert.Equal(new[] { RelayLane.Control, RelayLane.File, RelayLane.Rdp }, threeLaneCap.Lanes);
+        Assert.Equal(65536, threeLaneCap.DesktopMaximumBufferedBytes);
+        Assert.Equal(16384, threeLaneCap.DesktopBytesPerSecond);
+    }
+
+    [Theory]
+    [InlineData("{\"protocolVersion\":2,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_VERSION_UNSUPPORTED")]
+    [InlineData("{\"protocolVersion\":0,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_VERSION_UNSUPPORTED")]
+    [InlineData("{\"protocolVersion\":\"1\",\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304,\"extra\":true}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_JSON_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"e1\",\"e2\",\"e3\",\"e4\",\"e5\",\"e6\",\"e7\",\"e8\",\"e9\",\"e10\",\"e11\",\"e12\",\"e13\",\"e14\",\"e15\",\"e16\",\"e17\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\",\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"Desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop_v1\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"other-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"rdp\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"audio\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":0,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":65537,\"desktopBytesPerSecond\":4194304}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":16383}", "RELAY_RESPONSE_INVALID")]
+    [InlineData("{\"protocolVersion\":1,\"extensions\":[\"desktop-v1\"],\"lanes\":[\"control\",\"file\",\"rdp\",\"desktop\"],\"desktopMaximumBufferedBytes\":16384,\"desktopBytesPerSecond\":1073741825}", "RELAY_RESPONSE_INVALID")]
+    public async Task ProbeCapabilitiesRejectsMalformedOrMismatchedPayloads(string rawJson, string expectedCode)
+    {
+        using var certificate = TransportFixture.Certificate("companion");
+        using var client = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(rawJson, Encoding.UTF8, "application/json"),
+            }), autoInfo: false), TimeProvider.System);
+        var error = await Assert.ThrowsAsync<RelayProtocolException>(() => client.ProbeCapabilitiesAsync());
+        Assert.Equal(expectedCode, error.Code);
+    }
+
+    [Fact]
+    public async Task ProbeCapabilitiesSurfacesHttp404OnLegacyRelay()
+    {
+        using var certificate = TransportFixture.Certificate("companion");
+        using var client = new RelayControlClient(new Uri("https://relay.example/"), new RelayEndpointIdentity(certificate),
+            new TestHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)), autoInfo: false), TimeProvider.System);
+        var error = await Assert.ThrowsAsync<RelayProtocolException>(() => client.ProbeCapabilitiesAsync());
+        Assert.Equal("RELAY_HTTP_404", error.Code);
+    }
+
     private static RelayControlClient Client(RelayEndpointIdentity identity, object response)
     {
         return new RelayControlClient(new Uri("https://relay.example/"), identity, new TestHandler((request, _) =>

@@ -7,6 +7,13 @@ using System.Text.Json;
 
 namespace JTS.WindowsCompanion.Relay;
 
+public sealed record RelayCapabilities(
+    int ProtocolVersion,
+    IReadOnlyList<string> Extensions,
+    IReadOnlyList<RelayLane> Lanes,
+    int DesktopMaximumBufferedBytes,
+    int DesktopBytesPerSecond);
+
 /// <summary>Node admission only; successful HTTP authentication never authorizes endpoint business operations.</summary>
 public sealed class RelayControlClient : IDisposable
 {
@@ -72,6 +79,71 @@ public sealed class RelayControlClient : IDisposable
             _protocolValidated = true;
         }
         finally { _protocolGate.Release(); }
+    }
+
+    public async Task<RelayCapabilities> ProbeCapabilitiesAsync(CancellationToken cancellationToken = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "v1/capabilities");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+        using var json = await ReadResponseAsync(response, deadline.Token).ConfigureAwait(false);
+        var value = json.RootElement;
+        RelayWire.Properties(value, "protocolVersion", "extensions", "lanes", "desktopMaximumBufferedBytes", "desktopBytesPerSecond");
+        var versionElement = value.GetProperty("protocolVersion");
+        if (versionElement.ValueKind != JsonValueKind.Number || !versionElement.TryGetInt32(out var version))
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+        if (version != 1)
+            throw new RelayProtocolException("RELAY_VERSION_UNSUPPORTED");
+
+        var extensionsElement = value.GetProperty("extensions");
+        if (extensionsElement.ValueKind != JsonValueKind.Array || extensionsElement.GetArrayLength() is < 1 or > 16)
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+        var extensions = new List<string>(extensionsElement.GetArrayLength());
+        var extensionSet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in extensionsElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+            var ext = item.GetString()!;
+            if (ext.Length is 0 or > 64
+                || !ext.All(static c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')
+                || !extensionSet.Add(ext))
+                throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+            extensions.Add(ext);
+        }
+
+        var lanesElement = value.GetProperty("lanes");
+        if (lanesElement.ValueKind != JsonValueKind.Array || lanesElement.GetArrayLength() is < 3 or > 4)
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+        var lanes = new List<RelayLane>(lanesElement.GetArrayLength());
+        var laneSet = new HashSet<RelayLane>();
+        foreach (var item in lanesElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String
+                || !RelayWire.TryParseLane(item.GetString()!, out var lane)
+                || !laneSet.Add(lane))
+                throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+            lanes.Add(lane);
+        }
+        if (!laneSet.Contains(RelayLane.Control) || !laneSet.Contains(RelayLane.File) || !laneSet.Contains(RelayLane.Rdp)
+            || laneSet.Contains(RelayLane.Desktop) != extensionSet.Contains("desktop-v1"))
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+
+        var maxBufferedElement = value.GetProperty("desktopMaximumBufferedBytes");
+        if (maxBufferedElement.ValueKind != JsonValueKind.Number
+            || !maxBufferedElement.TryGetInt32(out var desktopMaximumBufferedBytes)
+            || desktopMaximumBufferedBytes is < 1 or > 65_536)
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+
+        var bytesPerSecondElement = value.GetProperty("desktopBytesPerSecond");
+        if (bytesPerSecondElement.ValueKind != JsonValueKind.Number
+            || !bytesPerSecondElement.TryGetInt32(out var desktopBytesPerSecond)
+            || desktopBytesPerSecond is < 16_384 or > 1_073_741_824)
+            throw new RelayProtocolException("RELAY_RESPONSE_INVALID");
+
+        return new RelayCapabilities(version, extensions.AsReadOnly(), lanes.AsReadOnly(),
+            desktopMaximumBufferedBytes, desktopBytesPerSecond);
     }
 
     public async Task TouchPresenceAsync(CancellationToken cancellationToken = default)
