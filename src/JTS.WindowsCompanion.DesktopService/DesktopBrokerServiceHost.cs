@@ -377,35 +377,48 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
                 _activePrimaryOwnerId = clientSession.Request.OwnerDeviceId;
                 clientSession.Role = BrokerLaneRole.Primary;
 
-                if (incoming.Operation == "selectSession")
+                try
                 {
-                    directBrokerReply = await HandleSelectSessionLockedAsync(clientSession, incoming, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    var targetSessionId = ResolveOrSelectInitialSessionIdLocked();
-                    if (targetSessionId is null)
+                    if (incoming.Operation == "selectSession")
                     {
-                        directBrokerReply = BuildNoInteractiveSessionReply(incoming);
+                        directBrokerReply = await HandleSelectSessionLockedAsync(clientSession, incoming, cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
-                        targetHost = await GetOrLaunchSessionHostLockedAsync(targetSessionId.Value, cancellationToken).ConfigureAwait(false);
-                        clientSession.ActiveSessionId = targetSessionId.Value;
+                        var targetSessionId = ResolveOrSelectInitialSessionIdLocked();
+                        if (targetSessionId is null)
+                        {
+                            directBrokerReply = BuildNoInteractiveSessionReply(incoming);
+                        }
+                        else
+                        {
+                            targetHost = await GetOrLaunchSessionHostLockedAsync(targetSessionId.Value, cancellationToken).ConfigureAwait(false);
+                            clientSession.ActiveSessionId = targetSessionId.Value;
 
-                        if (incoming.Operation == "sessions")
-                        {
-                            directBrokerReply = await BuildSessionsReplyLockedAsync(targetHost, incoming, cancellationToken).ConfigureAwait(false);
-                        }
-                        else if (incoming.Operation == "startStream")
-                        {
-                            targetHost.StreamingSubscriber = clientSession;
-                        }
-                        else if (incoming.Operation == "stopStream" && ReferenceEquals(targetHost.StreamingSubscriber, clientSession))
-                        {
-                            targetHost.StreamingSubscriber = null;
+                            if (incoming.Operation == "sessions")
+                            {
+                                directBrokerReply = await BuildSessionsReplyLockedAsync(targetHost, incoming, cancellationToken).ConfigureAwait(false);
+                            }
+                            else if (incoming.Operation == "startStream")
+                            {
+                                targetHost.StreamingSubscriber = clientSession;
+                            }
+                            else if (incoming.Operation == "stopStream" && ReferenceEquals(targetHost.StreamingSubscriber, clientSession))
+                            {
+                                targetHost.StreamingSubscriber = null;
+                            }
                         }
                     }
+                }
+                catch (DesktopOperationException ex)
+                {
+                    targetHost = null;
+                    directBrokerReply = DesktopEnvelope.CreateErrorResponse(
+                        incoming.Id,
+                        incoming.Operation,
+                        incoming.Generation,
+                        incoming.SessionId,
+                        ex.ErrorCode);
                 }
             }
         }
@@ -515,6 +528,8 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
                 DesktopErrorCodes.SessionNotFound);
         }
 
+        var nextHost = await GetOrLaunchSessionHostLockedAsync(targetSessionId, cancellationToken).ConfigureAwait(false);
+
         if (currentSessionId.HasValue && _sessionHosts.TryGetValue(currentSessionId.Value, out var previousHost))
         {
             await previousHost.DrainAsync(cancellationToken).ConfigureAwait(false);
@@ -528,7 +543,6 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
 
         _selectedWindowsSessionId = targetSessionId;
         clientSession.ActiveSessionId = targetSessionId;
-        var nextHost = await GetOrLaunchSessionHostLockedAsync(targetSessionId, cancellationToken).ConfigureAwait(false);
 
         if (currentSessionId == targetSessionId)
         {
@@ -631,7 +645,8 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
                 ? selectedHost.LatestGeneration
                 : boundGen.Value;
 
-            if (_selectedWindowsSessionId != boundSessionId.Value
+            if (!string.Equals(_activePrimaryOwnerId, clientSession.Request.OwnerDeviceId, StringComparison.Ordinal)
+                || _selectedWindowsSessionId != boundSessionId.Value
                 || !_sessionHosts.TryGetValue(boundSessionId.Value, out activeHost)
                 || !activeHost.IsAlive)
             {
@@ -976,7 +991,8 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
             {
                 var ownerId = disconnected.Request.OwnerDeviceId;
                 var otherOwnerSessions = _clientSessions.Values
-                    .Where(s => string.Equals(s.Request.OwnerDeviceId, ownerId, StringComparison.Ordinal))
+                    .Where(s => s.ConnectionId != disconnected.ConnectionId
+                        && string.Equals(s.Request.OwnerDeviceId, ownerId, StringComparison.Ordinal))
                     .ToArray();
 
                 if (disconnected.Role == BrokerLaneRole.Primary)
@@ -992,6 +1008,17 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
                         foreach (var host in _sessionHosts.Values.ToArray())
                         {
                             await host.DrainAsync(CancellationToken.None).ConfigureAwait(false);
+                        }
+
+                        var ownerUserAgents = _userAgents.Keys
+                            .Where(k => string.Equals(k.OwnerDeviceId, ownerId, StringComparison.Ordinal))
+                            .ToArray();
+                        foreach (var key in ownerUserAgents)
+                        {
+                            if (_userAgents.Remove(key, out var agent))
+                            {
+                                await agent.DisposeAsync().ConfigureAwait(false);
+                            }
                         }
 
                         if (string.Equals(_activePrimaryOwnerId, ownerId, StringComparison.Ordinal))
@@ -1011,6 +1038,8 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
                         await agent.DisposeAsync().ConfigureAwait(false);
                     }
                 }
+
+                _ = _clientSessions.TryRemove(disconnected.ConnectionId, out _);
             }
             finally
             {
@@ -1019,6 +1048,7 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
         }
         catch
         {
+            _ = _clientSessions.TryRemove(disconnected.ConnectionId, out _);
         }
     }
 

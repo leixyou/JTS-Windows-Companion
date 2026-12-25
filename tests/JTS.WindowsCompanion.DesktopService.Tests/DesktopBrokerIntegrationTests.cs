@@ -623,6 +623,162 @@ public sealed class DesktopBrokerIntegrationTests
         Assert.Equal("ready", nowAllowedB.Body.GetProperty("state").GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task NormalPipeDisconnect_WithoutRevokeAndDrain_DrainsStreamHeldInputsUserAgentRejectsLingeringUserLaneAndFreesOwnerSlot()
+    {
+        await using var harness = await BrokerTestHarness.StartAsync(
+            callerVerifier: new CurrentProcessCallerVerifier(),
+            userSessionAvailable: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ownerA = new string('1', 64);
+        var ownerB = new string('2', 64);
+
+        var primaryA = await harness.OpenVerifiedSessionPipeAsync(CreateOpenRequest(ownerA), cts.Token);
+        using var secondaryA = await harness.OpenVerifiedSessionPipeAsync(CreateOpenRequest(ownerA), cts.Token);
+
+        var statusA = await SendAndReceiveAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "status", Guid.NewGuid(), 0),
+            cts.Token);
+        var genA = statusA.Generation;
+
+        // 1. Hold Shift key & left mouse button down and start viewport streaming on Owner A's primary pipe.
+        var obs1 = await SendAndReceiveAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "observe", genA, 1, new { retainObservation = true }),
+            cts.Token);
+        _ = await SendAndReceiveAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "action",
+                genA,
+                1,
+                new { observationID = obs1.Body.GetProperty("observationID").GetString(), kind = "key", virtualKey = 0x10, pressed = true }),
+            cts.Token);
+
+        var obs2 = await SendAndReceiveAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "observe", genA, 1, new { retainObservation = true }),
+            cts.Token);
+        _ = await SendAndReceiveAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "action",
+                genA,
+                1,
+                new { observationID = obs2.Body.GetProperty("observationID").GetString(), kind = "pointerButton", x = 15, y = 15, button = "left", pressed = true }),
+            cts.Token);
+
+        var startId = Guid.NewGuid().ToString("D");
+        await DesktopEnvelopeWire.WriteAsync(
+            primaryA,
+            DesktopEnvelope.CreateRequest(startId, "startStream", genA, 1, new { frameRate = 15 }),
+            cts.Token);
+        _ = await DesktopEnvelopeWire.ReadAsync(primaryA, cts.Token);
+
+        // 2. Bind Owner A's secondary user-operations pipe.
+        var bindA = await SendAndReceiveAsync(
+            secondaryA,
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "bindUserSession",
+                genA,
+                1,
+                new { generation = genA.ToString("D"), sessionId = 1 }),
+            cts.Token);
+        Assert.True(bindA.Body.GetProperty("bound").GetBoolean());
+
+        var host1 = harness.Launcher.GetHostInstance(1);
+        Assert.True(host1.Orchestrator.IsStreaming);
+        Assert.NotEmpty(host1.Orchestrator.HeldInputs.HeldKeys);
+        Assert.NotEmpty(host1.Orchestrator.HeldInputs.HeldMouseButtons);
+        Assert.Equal(1, harness.Launcher.ActiveUserAgentCount);
+
+        // 3. Close Owner A's primary pipe normally (EOF without revokeAndDrain!).
+        primaryA.Dispose();
+
+        // Wait briefly for server EOF cleanup task to complete on the disconnected primary pipe.
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while ((host1.Orchestrator.IsStreaming
+                || host1.Orchestrator.HeldInputs.HeldKeys.Count > 0
+                || host1.Orchestrator.HeldInputs.HeldMouseButtons.Count > 0
+                || harness.Launcher.ActiveUserAgentCount > 0)
+               && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(20, cts.Token);
+        }
+
+        Assert.False(host1.Orchestrator.IsStreaming);
+        Assert.Empty(host1.Orchestrator.HeldInputs.HeldKeys);
+        Assert.Empty(host1.Orchestrator.HeldInputs.HeldMouseButtons);
+        Assert.Contains("keyUp:16", host1.InputBackend.Events);
+        Assert.Contains("mouse:Left:up", host1.InputBackend.Events);
+        Assert.Equal(0, harness.Launcher.ActiveUserAgentCount);
+
+        // 4. Owner B can immediately claim the primary desktop slot (no leaked DESKTOP_BUSY!),
+        //    AND even while Owner B is active on the same Session 1 (same generation UUID!), Owner A's
+        //    lingering secondary user.* pipe is strictly rejected with DESKTOP_SESSION_CHANGED!
+        using var primaryB = await harness.OpenVerifiedSessionPipeAsync(CreateOpenRequest(ownerB), cts.Token);
+        var statusB = await SendAndReceiveAsync(
+            primaryB,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "status", Guid.NewGuid(), 0),
+            cts.Token);
+        Assert.Equal("ready", statusB.Body.GetProperty("state").GetProperty("status").GetString());
+
+        var lingeringUserCallA = await SendAndReceiveAsync(
+            secondaryA,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "user.uia", genA, 1, new { method = "snapshot" }),
+            cts.Token);
+        Assert.Equal(DesktopErrorCodes.SessionChanged, lingeringUserCallA.Body.GetProperty("errorCode").GetString());
+
+        // 5. Verify secondary pipe normal disconnect also tears down --user-agent cleanly for Owner B.
+        var genB = statusB.Generation;
+        var secondaryB = await harness.OpenVerifiedSessionPipeAsync(CreateOpenRequest(ownerB), cts.Token);
+        var bindB = await SendAndReceiveAsync(
+            secondaryB,
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "bindUserSession",
+                genB,
+                1,
+                new { generation = genB.ToString("D"), sessionId = 1 }),
+            cts.Token);
+        Assert.True(bindB.Body.GetProperty("bound").GetBoolean());
+        Assert.Equal(1, harness.Launcher.ActiveUserAgentCount);
+
+        secondaryB.Dispose();
+        deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while (harness.Launcher.ActiveUserAgentCount > 0 && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(20, cts.Token);
+        }
+
+        Assert.Equal(0, harness.Launcher.ActiveUserAgentCount);
+
+        // 6. Verify LaunchSessionHostAsync throwing DesktopOperationException returns structured error envelope without dropping pipe.
+        harness.Launcher.NextSessionHostFailureCode = DesktopErrorCodes.SessionNotFound;
+        var selectErr = await SendAndReceiveAsync(
+            primaryB,
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "selectSession",
+                genB,
+                1,
+                new { sessionId = 2 }),
+            cts.Token);
+        Assert.Equal(DesktopErrorCodes.SessionNotFound, selectErr.Body.GetProperty("errorCode").GetString());
+
+        // Pipe remains alive for subsequent requests!
+        var stillAliveB = await SendAndReceiveAsync(
+            primaryB,
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "status", genB, 1),
+            cts.Token);
+        Assert.Equal("ready", stillAliveB.Body.GetProperty("state").GetProperty("status").GetString());
+    }
+
     private static DesktopBrokerOpenSessionRequest CreateOpenRequest(string ownerDeviceId, Guid? pairingId = null) =>
         new(
             OwnerDeviceId: ownerDeviceId,
@@ -860,10 +1016,18 @@ public sealed class DesktopBrokerIntegrationTests
 
         public long LastUserAgentTerminatedTimestamp => Volatile.Read(ref _lastUserAgentTerminatedTicks);
 
+        public string? NextSessionHostFailureCode { get; set; }
+
         public SimulatedSessionHostInstance GetHostInstance(int sessionId) => _hosts[sessionId];
 
         public async Task<IDesktopChildConnection> LaunchSessionHostAsync(int sessionId, CancellationToken cancellationToken)
         {
+            if (NextSessionHostFailureCode is { } failureCode)
+            {
+                NextSessionHostFailureCode = null;
+                throw new DesktopOperationException(failureCode, "Simulated session host launch failure.");
+            }
+
             Interlocked.Increment(ref _sessionHostLaunches);
             var pipeName = $"JTSDesktopHost-Sim-{Guid.NewGuid():N}";
             var sddl = DesktopNamedPipeSecurity.BuildPrivateSystemPipeSddl(CurrentUserSid);
