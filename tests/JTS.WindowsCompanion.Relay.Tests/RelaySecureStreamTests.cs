@@ -11,6 +11,7 @@ public sealed class RelaySecureStreamTests
     [InlineData(RelayLane.Control)]
     [InlineData(RelayLane.File)]
     [InlineData(RelayLane.Rdp)]
+    [InlineData(RelayLane.Desktop)]
     public async Task PinnedMutualTlsOverRealWebSocketStreamCarriesOrderedBytes(RelayLane lane)
     {
         using var clientCertificate = TransportFixture.Certificate("controller");
@@ -123,5 +124,34 @@ public sealed class RelaySecureStreamTests
             await sender.SendAsync(ReadOnlyMemory<byte>.Empty, WebSocketMessageType.Binary, true, CancellationToken.None);
         var error = await Assert.ThrowsAsync<RelayProtocolException>(() => receiver.ReadAsync(new byte[16]).AsTask());
         Assert.Equal("RELAY_EMPTY_FRAGMENT_LIMIT", error.Code);
+    }
+
+    [Fact]
+    public async Task DesktopLaneWireTrustBindingAndReadinessAreEnforced()
+    {
+        Assert.Equal("desktop", RelayWire.LaneName(RelayLane.Desktop));
+        Assert.Equal(RelayLane.Desktop, RelayWire.ParseLane("desktop"));
+        Assert.Equal("RELAY_LANE_INVALID", Assert.Throws<RelayProtocolException>(() => RelayWire.ParseLane("Desktop")).Code);
+        Assert.Equal("RELAY_LANE_INVALID", Assert.Throws<RelayProtocolException>(() => RelayWire.LaneName((RelayLane)99)).Code);
+
+        var deviceId = new string('a', 64);
+        var peerId = new string('b', 64);
+        var allFourTrust = new RelayPeerTrust(deviceId, RelayTlsPolicy.Tls13,
+            [RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop]);
+        Assert.True(allFourTrust.Allows(RelayLane.Desktop));
+        allFourTrust.Require(deviceId, RelayLane.Desktop);
+        Assert.Throws<ArgumentException>(() => new RelayPeerTrust(deviceId, RelayTlsPolicy.Tls13,
+            [RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop, (RelayLane)4]));
+
+        var desktopBinding = new RelayBinding(Guid.NewGuid(), RelayLane.Desktop, deviceId, peerId);
+        desktopBinding.Validate();
+        var pair = await TransportFixture.WebSocketsAsync();
+        using var sender = pair.Server;
+        using var clientSocket = pair.Client;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var readyJson = System.Text.Encoding.UTF8.GetBytes(
+            $"{{\"ready\":true,\"sessionId\":\"{desktopBinding.SessionId:D}\",\"lane\":\"desktop\"}}");
+        await sender.SendAsync(readyJson, WebSocketMessageType.Text, true, deadline.Token);
+        await RelayWebSocketStream.ExpectReadyAsync(clientSocket, desktopBinding, deadline.Token);
     }
 }

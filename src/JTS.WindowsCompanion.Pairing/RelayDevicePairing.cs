@@ -20,10 +20,10 @@ public sealed class RelayDevicePairing
     {
         PairingValidation.Identity(controllerDeviceId, pairingId);
         ArgumentNullException.ThrowIfNull(allowedLanes);
-        var lanes = allowedLanes.Take(4).ToArray();
-        if (!Enum.IsDefined(tlsPolicy) || lanes.Length is < 1 or > 3 || lanes.Distinct().Count() != lanes.Length
+        var lanes = allowedLanes.Take(5).ToArray();
+        if (!Enum.IsDefined(tlsPolicy) || lanes.Length is < 1 or > 4 || lanes.Distinct().Count() != lanes.Length
             || lanes.Any(l => !Enum.IsDefined(l))) throw new ArgumentException("Explicit lanes and TLS policy are required.");
-        if (approvedGrantIds is not null && (approvedGrantIds.Count > 3 || approvedGrantIds.Keys.Any(l => !lanes.Contains(l))))
+        if (approvedGrantIds is not null && (approvedGrantIds.Count > 4 || approvedGrantIds.Keys.Any(l => !lanes.Contains(l))))
             throw new ArgumentException("Grant IDs cannot enable an unpaired lane.");
         var seen = new HashSet<Guid>();
         foreach (var lane in lanes.Order())

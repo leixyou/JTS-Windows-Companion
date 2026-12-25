@@ -9,6 +9,8 @@ internal static class RelayPairingCodec
 {
     internal const int MaximumPlaintext = 70 * 1024;
     internal const int MaximumCiphertext = MaximumPlaintext + 4096;
+    private static readonly RelayLane[] LegacyLanes = [RelayLane.Control, RelayLane.File, RelayLane.Rdp];
+    private static readonly RelayLane[] V2Lanes = [RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop];
 
     internal static byte[] Seal(RelayPairingRecord record, ITaskPayloadProtector protector, byte[] purpose)
     {
@@ -17,7 +19,9 @@ internal static class RelayPairingCodec
         {
             using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                writer.Write((byte)1); writer.Write(record.PairingId.ToByteArray());
+                var useV2 = record.Policy?.AllowedLanes.Contains(RelayLane.Desktop) == true;
+                var codecLanes = useV2 ? V2Lanes : LegacyLanes;
+                writer.Write((byte)(useV2 ? 2 : 1)); writer.Write(record.PairingId.ToByteArray());
                 writer.Write(Convert.FromHexString(record.ControllerDeviceId));
                 writer.Write(record.Policy is not null);
                 if (record.Policy is { } policy)
@@ -25,7 +29,7 @@ internal static class RelayPairingCodec
                     writer.Write(record.ApprovedAt!.Value.ToUnixTimeMilliseconds()); writer.Write(policy.ExpiresAt.ToUnixTimeMilliseconds());
                     writer.Write((byte)policy.TlsPolicy);
                     writer.Write((byte)policy.AllowedLanes.Aggregate(0, (mask, lane) => mask | (1 << (int)lane)));
-                    foreach (var lane in Enum.GetValues<RelayLane>())
+                    foreach (var lane in codecLanes)
                     {
                         var grants = policy.GrantsFor(lane); writer.Write(checked((ushort)grants.Count));
                         foreach (var id in grants) writer.Write(id.ToByteArray());
@@ -51,18 +55,24 @@ internal static class RelayPairingCodec
             clear = protector.Unprotect(cipher, purpose);
             if (clear is not { Length: > 0 and <= MaximumPlaintext }) throw PairingValidation.Invalid();
             using var bytes = new MemoryStream(clear, writable: false); using var reader = new BinaryReader(bytes);
-            if (reader.ReadByte() != 1 || ReadId(reader) != id
+            var version = reader.ReadByte();
+            if (version is not (1 or 2) || ReadId(reader) != id
                 || Convert.ToHexString(reader.ReadBytes(32)).ToLowerInvariant() != owner) throw PairingValidation.Invalid();
             RelayDevicePairing? policy = null; DateTimeOffset? approved = null, revoked = null;
-            if (ReadBoolean(reader))
+            var hasPolicy = ReadBoolean(reader);
+            if (!hasPolicy && version != 1) throw PairingValidation.Invalid();
+            if (hasPolicy)
             {
+                var codecLanes = version == 2 ? V2Lanes : LegacyLanes;
+                var maxMask = version == 2 ? 15 : 7;
                 approved = DateTimeOffset.FromUnixTimeMilliseconds(reader.ReadInt64());
                 var expires = DateTimeOffset.FromUnixTimeMilliseconds(reader.ReadInt64());
                 var tls = (RelayTlsPolicy)reader.ReadByte(); var mask = reader.ReadByte();
-                if (mask is < 1 or > 7 || expires <= approved) throw PairingValidation.Invalid();
-                var lanes = Enum.GetValues<RelayLane>().Where(l => (mask & (1 << (int)l)) != 0).ToArray();
+                if (mask < 1 || mask > maxMask || (version == 2 && (mask & (1 << (int)RelayLane.Desktop)) == 0) || expires <= approved)
+                    throw PairingValidation.Invalid();
+                var lanes = codecLanes.Where(l => (mask & (1 << (int)l)) != 0).ToArray();
                 var grants = new Dictionary<RelayLane, IReadOnlyList<Guid>>(); var total = 0;
-                foreach (var lane in Enum.GetValues<RelayLane>())
+                foreach (var lane in codecLanes)
                 {
                     var count = reader.ReadUInt16(); total += count;
                     if (total > RelayDevicePairing.MaximumGrantIds || (!lanes.Contains(lane) && count != 0)) throw PairingValidation.Invalid();

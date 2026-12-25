@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace JTS.WindowsCompanion.Relay;
 
-public enum RelayLane { Control, File, Rdp }
+public enum RelayLane { Control, File, Rdp, Desktop }
 public enum RelayTlsPolicy { Tls13, ExplicitWindows10Tls12 }
 public sealed record RelayPeerPresence(string DeviceId, DateTimeOffset? LastSeenAt);
 
@@ -19,7 +19,7 @@ public sealed class RelayPeerTrust
         ArgumentNullException.ThrowIfNull(allowedLanes);
         _lanes = allowedLanes.ToHashSet();
         if (!RelayWire.IsDeviceId(deviceId) || !Enum.IsDefined(tlsPolicy)
-            || _lanes.Count is 0 or > 3 || _lanes.Any(l => !Enum.IsDefined(l)))
+            || _lanes.Count is 0 or > 4 || _lanes.Any(l => !Enum.IsDefined(l)))
             throw new ArgumentException("An enrolled peer, TLS policy and explicit allowed lanes are required.");
         DeviceId = deviceId;
         TlsPolicy = tlsPolicy;
@@ -82,14 +82,22 @@ internal static class RelayWire
     internal const int MaximumPayloadBytes = 16 * 1024;
     internal static string LaneName(RelayLane lane) => lane switch
     {
-        RelayLane.Control => "control", RelayLane.File => "file", RelayLane.Rdp => "rdp",
+        RelayLane.Control => "control", RelayLane.File => "file", RelayLane.Rdp => "rdp", RelayLane.Desktop => "desktop",
         _ => throw new RelayProtocolException("RELAY_LANE_INVALID"),
     };
-    internal static RelayLane ParseLane(string value) => value switch
+    internal static bool TryParseLane(string value, out RelayLane lane)
     {
-        "control" => RelayLane.Control, "file" => RelayLane.File, "rdp" => RelayLane.Rdp,
-        _ => throw new RelayProtocolException("RELAY_LANE_INVALID"),
-    };
+        switch (value)
+        {
+            case "control": lane = RelayLane.Control; return true;
+            case "file": lane = RelayLane.File; return true;
+            case "rdp": lane = RelayLane.Rdp; return true;
+            case "desktop": lane = RelayLane.Desktop; return true;
+            default: lane = default; return false;
+        }
+    }
+    internal static RelayLane ParseLane(string value) => TryParseLane(value, out var lane)
+        ? lane : throw new RelayProtocolException("RELAY_LANE_INVALID");
     internal static bool IsDeviceId(string value) => value is { Length: 64 }
         && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

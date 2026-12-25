@@ -46,5 +46,5 @@ internal static class TransportFixture
         => new(Guid.NewGuid(), lane, client.DeviceId, server.DeviceId);
 
     internal static RelayPeerTrust Trust(RelayEndpointIdentity identity, RelayTlsPolicy policy = RelayTlsPolicy.ExplicitWindows10Tls12)
-        => new(identity.DeviceId, policy, [RelayLane.Control, RelayLane.File, RelayLane.Rdp]);
+        => new(identity.DeviceId, policy, [RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop]);
 }

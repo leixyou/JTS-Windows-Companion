@@ -18,6 +18,7 @@ public sealed class PairingPolicyTests
     [Theory]
     [InlineData("no_lanes")]
     [InlineData("duplicate_lane")]
+    [InlineData("too_many_lanes")]
     [InlineData("unknown_lane")]
     [InlineData("unknown_tls")]
     [InlineData("unpaired_grant")]
@@ -31,6 +32,7 @@ public sealed class PairingPolicyTests
         {
             "no_lanes" => f.Policy(lanes: []),
             "duplicate_lane" => f.Policy(lanes: [RelayLane.Control, RelayLane.Control]),
+            "too_many_lanes" => f.Policy(lanes: [RelayLane.Control, RelayLane.File, RelayLane.Rdp, RelayLane.Desktop, (RelayLane)4]),
             "unknown_lane" => f.Policy(lanes: [(RelayLane)99]),
             "unknown_tls" => f.Policy(tls: (RelayTlsPolicy)99),
             "unpaired_grant" => f.Policy(grants: new Dictionary<RelayLane, IReadOnlyList<Guid>> { [RelayLane.File] = [id] }),

@@ -20,7 +20,9 @@ public sealed class PairingPersistenceTests
             Assert.Equal("wal", f.Sql("PRAGMA journal_mode;"));
             foreach (var file in System.IO.Directory.GetFiles(f.Directory.FullName).Where(p => !p.EndsWith(".lease", StringComparison.Ordinal)))
             {
-                var bytes = File.ReadAllBytes(file);
+                using var handle = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var bytes = new byte[handle.Length];
+                handle.ReadExactly(bytes);
                 foreach (var id in grants.Values.SelectMany(v => v)) Assert.True(bytes.AsSpan().IndexOf(id.ToByteArray()) < 0);
             }
         }
@@ -127,5 +129,112 @@ public sealed class PairingPersistenceTests
             var link = System.IO.Path.Combine(f.Directory.FullName, "linked.sqlite"); File.CreateSymbolicLink(link, f.Path);
             Assert.Throws<ArgumentException>(() => new DurableRelayPairingStore(link, f.LocalId, f.Protector));
         }
+    }
+
+    [Fact]
+    public async Task LegacyV1ThreeLaneBinaryRecordsRemainByteExactAndBackwardCompatible()
+    {
+        using var f = new PairingFixture();
+        var pairingId = Guid.NewGuid();
+        var controlGrant = Guid.NewGuid();
+        var fileGrant = Guid.NewGuid();
+        var rdpGrant = Guid.NewGuid();
+        var approvedAt = f.Clock.GetUtcNow();
+        var expiresAt = approvedAt.AddHours(2);
+
+        // Build exact pre-desktop-v1 binary format: version 1, mask 7, ONLY 3 ushort counts (Control, File, Rdp).
+        byte[] legacyV1Plaintext;
+        using (var ms = new MemoryStream())
+        using (var writer = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((byte)1);
+            writer.Write(pairingId.ToByteArray());
+            writer.Write(Convert.FromHexString(f.PeerId));
+            writer.Write(true);
+            writer.Write(approvedAt.ToUnixTimeMilliseconds());
+            writer.Write(expiresAt.ToUnixTimeMilliseconds());
+            writer.Write((byte)RelayTlsPolicy.Tls13);
+            writer.Write((byte)7); // Control (1) | File (2) | Rdp (4)
+            writer.Write((ushort)1); writer.Write(controlGrant.ToByteArray());
+            writer.Write((ushort)1); writer.Write(fileGrant.ToByteArray());
+            writer.Write((ushort)1); writer.Write(rdpGrant.ToByteArray());
+            writer.Write(false);
+            writer.Flush();
+            legacyV1Plaintext = ms.ToArray();
+        }
+
+        // 1. Pre-existing v1 bytes on disk open cleanly in RelayPairingCodec and DurableRelayPairingStore.
+        using (var store = f.Create())
+        {
+            var storeId = (string)f.Sql("SELECT store_id FROM pairing_metadata;")!;
+            var purpose = System.Text.Encoding.UTF8.GetBytes($"JTS-DEVICE-PAIRING-V1/record\n{storeId}\n{f.LocalId}\n{f.PeerId}\n{pairingId:D}");
+            var legacyCipher = f.Protector.Protect(legacyV1Plaintext, purpose);
+
+            var openedRecord = RelayPairingCodec.Open(legacyCipher, f.PeerId, pairingId, f.Protector, purpose);
+            Assert.NotNull(openedRecord.Policy);
+            Assert.Equal([RelayLane.Control, RelayLane.File, RelayLane.Rdp], openedRecord.Policy!.AllowedLanes);
+            Assert.Equal([controlGrant], openedRecord.Policy.GrantsFor(RelayLane.Control));
+            Assert.Equal([fileGrant], openedRecord.Policy.GrantsFor(RelayLane.File));
+            Assert.Equal([rdpGrant], openedRecord.Policy.GrantsFor(RelayLane.Rdp));
+            Assert.Empty(openedRecord.Policy.GrantsFor(RelayLane.Desktop));
+
+            // 2. Sealing a 3-lane policy without Desktop emits version 1 byte-for-byte identical plaintext (no 4th ushort!).
+            var resealedCipher = RelayPairingCodec.Seal(openedRecord, f.Protector, purpose);
+            var resealedPlaintext = f.Protector.Unprotect(resealedCipher, purpose);
+            Assert.Equal(1, resealedPlaintext[0]);
+            Assert.Equal(legacyV1Plaintext, resealedPlaintext);
+
+            // 3. Injecting raw v1 ciphertext into SQLite works seamlessly across FindAsync, ListLocally, and RevokeAsync.
+            f.Sql("INSERT INTO relay_pairings VALUES($id,$owner,1,$record);",
+                ("$id", pairingId.ToString("D")), ("$owner", f.PeerId), ("$record", legacyCipher));
+            var found = await store.FindAsync(f.PeerId);
+            Assert.NotNull(found);
+            Assert.True(openedRecord.Policy.SamePolicy(found!));
+
+            await store.RevokeAsync(f.PeerId, pairingId);
+            Assert.Null(await store.FindAsync(f.PeerId));
+            var revokedCipher = (byte[])f.Sql("SELECT sealed_record FROM relay_pairings WHERE pairing_id=$id;", ("$id", pairingId.ToString("D")))!;
+            var revokedPlaintext = f.Protector.Unprotect(revokedCipher, purpose);
+            Assert.Equal(1, revokedPlaintext[0]);
+        }
+    }
+
+    [Fact]
+    public async Task FourLaneDesktopPolicyUsesRecordVersion2AndRoundTripsCleanly()
+    {
+        using var f = new PairingFixture();
+        var controlGrant = Guid.NewGuid();
+        var desktopGrant = Guid.NewGuid();
+        var policy = f.Policy(
+            lanes: [RelayLane.Control, RelayLane.Desktop],
+            grants: new Dictionary<RelayLane, IReadOnlyList<Guid>>
+            {
+                [RelayLane.Control] = [controlGrant],
+                [RelayLane.Desktop] = [desktopGrant],
+            });
+
+        using (var store = f.Create())
+        {
+            store.ApproveLocally(policy, f.PeerId);
+            var storeId = (string)f.Sql("SELECT store_id FROM pairing_metadata;")!;
+            var purpose = System.Text.Encoding.UTF8.GetBytes($"JTS-DEVICE-PAIRING-V1/record\n{storeId}\n{f.LocalId}\n{f.PeerId}\n{policy.PairingId:D}");
+            var cipher = (byte[])f.Sql("SELECT sealed_record FROM relay_pairings;")!;
+            var clear = f.Protector.Unprotect(cipher, purpose);
+            Assert.Equal(2, clear[0]);
+            Assert.Equal(9, clear[67]); // Control (1) | Desktop (8)
+        }
+
+        using var reopened = f.Open();
+        var restored = await reopened.FindAsync(f.PeerId);
+        Assert.NotNull(restored);
+        Assert.True(policy.SamePolicy(restored!));
+        Assert.Equal([RelayLane.Control, RelayLane.Desktop], restored!.AllowedLanes);
+        Assert.Equal([controlGrant], restored.GrantsFor(RelayLane.Control));
+        Assert.Equal([desktopGrant], restored.GrantsFor(RelayLane.Desktop));
+        Assert.True(restored.PeerTrust.Allows(RelayLane.Desktop));
+
+        await reopened.RevokeAsync(f.PeerId, policy.PairingId);
+        Assert.Null(await reopened.FindAsync(f.PeerId));
+        Assert.NotNull(Assert.Single(reopened.ListLocally()).RevokedAt);
     }
 }

@@ -86,4 +86,46 @@ public sealed class PairingCorruptionTests
         Assert.NotNull(await store.FindAsync(f.PeerId)); Assert.Null(Assert.Single(store.ListLocally()).RevokedAt);
         store.Dispose(); using var reopened = f.Open(); Assert.NotNull(await reopened.FindAsync(f.PeerId));
     }
+
+    [Theory]
+    [InlineData("v1_desktop_mask")]
+    [InlineData("v2_without_desktop")]
+    [InlineData("v2_mask_over_15")]
+    [InlineData("v2_tombstone")]
+    [InlineData("v3_unknown")]
+    public async Task MalformedVersion1AndVersion2LaneFramingsFailClosed(string kind)
+    {
+        using var f = new PairingFixture();
+        using var store = f.Create();
+        var storeId = (string)f.Sql("SELECT store_id FROM pairing_metadata;")!;
+
+        if (kind == "v2_tombstone")
+        {
+            var id = Guid.NewGuid();
+            await store.RevokeAsync(f.PeerId, id);
+            var purpose = Encoding.UTF8.GetBytes($"JTS-DEVICE-PAIRING-V1/record\n{storeId}\n{f.LocalId}\n{f.PeerId}\n{id:D}");
+            var bytes = f.Protector.Unprotect((byte[])f.Sql("SELECT sealed_record FROM relay_pairings;")!, purpose);
+            bytes[0] = 2;
+            f.Sql("UPDATE relay_pairings SET sealed_record=$record;", ("$record", f.Protector.Protect(bytes, purpose)));
+            Assert.Equal("PAIRING_STORE_INVALID", Assert.Throws<PairingStoreException>(() => store.ListLocally()).Code);
+            return;
+        }
+
+        var lanes = kind == "v1_desktop_mask"
+            ? new[] { RelayLane.Control }
+            : new[] { RelayLane.Control, RelayLane.Desktop };
+        var policy = f.Policy(lanes: lanes);
+        store.ApproveLocally(policy, f.PeerId);
+        var recordPurpose = Encoding.UTF8.GetBytes($"JTS-DEVICE-PAIRING-V1/record\n{storeId}\n{f.LocalId}\n{f.PeerId}\n{policy.PairingId:D}");
+        var clear = f.Protector.Unprotect((byte[])f.Sql("SELECT sealed_record FROM relay_pairings;")!, recordPurpose);
+        switch (kind)
+        {
+            case "v1_desktop_mask": clear[67] = 9; break;
+            case "v2_without_desktop": clear[67] = 1; break;
+            case "v2_mask_over_15": clear[67] = 25; break;
+            case "v3_unknown": clear[0] = 3; break;
+        }
+        f.Sql("UPDATE relay_pairings SET sealed_record=$record;", ("$record", f.Protector.Protect(clear, recordPurpose)));
+        Assert.Equal("PAIRING_STORE_INVALID", Assert.Throws<PairingStoreException>(() => store.ListLocally()).Code);
+    }
 }
