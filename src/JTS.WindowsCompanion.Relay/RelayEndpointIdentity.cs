@@ -52,6 +52,37 @@ public sealed class RelayEndpointIdentity
         return Sign(transcript);
     }
 
+    /// <summary>Signs an exact, durably committed desktop-v1 grant sidecar acknowledgement. Never a general signing oracle.</summary>
+    public byte[] SignDesktopGrantAcknowledgement(ReadOnlySpan<byte> transcript)
+    {
+        if (transcript.Length is < 350 or > 512) throw new RelayProtocolException("DESKTOP_GRANT_ACK_TRANSCRIPT_INVALID");
+        string text;
+        try { text = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(transcript); }
+        catch (ArgumentException) { throw new RelayProtocolException("DESKTOP_GRANT_ACK_TRANSCRIPT_INVALID"); }
+        var f = text.Split('\n');
+        if (f.Length != 9
+            || f[0] != "jts-desktop-grant-ack-v1"
+            || f[1] != "1"
+            || !IsCanonicalNonZeroUuid(f[2])
+            || !IsCanonicalNonZeroUuid(f[3])
+            || f[2] == f[3]
+            || !RelayWire.IsDeviceId(f[4])
+            || f[5] != DeviceId
+            || !RelayWire.IsDeviceId(f[6])
+            || f[6] == DeviceId
+            || !RelayWire.IsDeviceId(f[7])
+            || !long.TryParse(f[8], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var committedAt)
+            || committedAt is < 1 or > 253402300799
+            || committedAt.ToString(System.Globalization.CultureInfo.InvariantCulture) != f[8])
+        {
+            throw new RelayProtocolException("DESKTOP_GRANT_ACK_TRANSCRIPT_INVALID");
+        }
+        return Sign(transcript);
+    }
+
+    private static bool IsCanonicalNonZeroUuid(string value)
+        => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty && id.ToString("D") == value;
+
     internal static string CertificateDeviceId(X509Certificate2 certificate)
     {
         using var key = certificate.GetECDsaPublicKey()

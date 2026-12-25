@@ -11,6 +11,8 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
     private readonly object _gate = new();
     private readonly IControlRelayConnector _connector;
     private readonly IControlRelayPairings _pairings;
+    private readonly DurableDesktopGrantStore? _desktopGrants;
+    private readonly IDesktopBrokerClient? _desktopBroker;
     private readonly CompanionControlHost _host;
     private readonly TimeProvider _clock;
     private readonly RelayControlTiming _timing;
@@ -18,6 +20,8 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
     private readonly Dictionary<Guid, ActiveConnection> _active = [];
     private readonly Dictionary<Guid, DateTimeOffset> _attempted = [];
     private readonly HashSet<string> _revoked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid?> _revokedPairingIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _desktopBrokerDrainedPeers = new(StringComparer.Ordinal);
     private RelayControlServiceStatus _status = new(RelayControlServiceState.NotStarted, null);
     private Task? _run;
     private bool _disposed, _drained;
@@ -29,20 +33,24 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
     /// <remarks>Caller owns relay/identity/store and must keep them alive until this service has drained.</remarks>
     public CompanionRelayControlService(RelayControlClient relay, DurableJobStore store,
         IControlGrantProvider grants, IControlRelayPairings pairings, IJobExecutor executor, TimeProvider? clock = null,
-        IReadOnlyDictionary<RelayLane, ICompanionRelayLaneHandler>? lanes = null, bool waitForRelayAdmission = false)
+        IReadOnlyDictionary<RelayLane, ICompanionRelayLaneHandler>? lanes = null, bool waitForRelayAdmission = false,
+        DurableDesktopGrantStore? desktopGrants = null, IDesktopAuthorizationHandler? desktopAuthorization = null,
+        IDesktopBrokerClient? desktopBroker = null)
         : this(new ControlRelayConnector(relay ?? throw new ArgumentNullException(nameof(relay)), lanes),
-            store, grants, pairings, executor, clock ?? TimeProvider.System, RelayControlTiming.Default)
-        { _waitForRelayAdmission = waitForRelayAdmission; }
+            store, grants, pairings, executor, clock ?? TimeProvider.System, RelayControlTiming.Default,
+            waitForRelayAdmission, desktopGrants, desktopAuthorization, desktopBroker) { }
 
     internal CompanionRelayControlService(IControlRelayConnector connector, DurableJobStore store,
         IControlGrantProvider grants, IControlRelayPairings pairings, IJobExecutor executor, TimeProvider clock, RelayControlTiming timing,
-        bool waitForRelayAdmission = false)
+        bool waitForRelayAdmission = false, DurableDesktopGrantStore? desktopGrants = null,
+        IDesktopAuthorizationHandler? desktopAuthorization = null, IDesktopBrokerClient? desktopBroker = null)
     {
         ArgumentNullException.ThrowIfNull(pairings); ArgumentNullException.ThrowIfNull(grants);
         if (pairings.LocalDeviceId != connector.DeviceId) throw new ControlProtocolException("CONTROL_PAIRING_LOCAL_IDENTITY_MISMATCH");
         _connector = connector; _pairings = pairings; _clock = clock; _timing = timing;
+        _desktopGrants = desktopGrants; _desktopBroker = desktopBroker;
         _waitForRelayAdmission = waitForRelayAdmission;
-        _host = new(store, new PairingBoundControlGrants(grants, pairings, clock), executor, clock);
+        _host = new(store, new PairingBoundControlGrants(grants, pairings, clock), executor, clock, desktopAuthorization);
     }
 
     public Task RunAsync(CancellationToken cancellationToken = default)
@@ -63,7 +71,12 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
         await _pairingLifecycle.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            try { await _pairings.RevokeAsync(owner, pairingId, token).ConfigureAwait(false); }
+            try
+            {
+                await _pairings.RevokeAsync(owner, pairingId, token).ConfigureAwait(false);
+                if (_desktopGrants is not null)
+                    await _desktopGrants.RevokeByOwnerOrPairingAsync(owner, pairingId, CancellationToken.None).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch
             {
@@ -71,7 +84,28 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
                 _stop.Cancel(); throw new ControlProtocolException("CONTROL_PAIRING_REVOCATION_NOT_DURABLE");
             }
             // Cancellation after a durable commit must not skip live cancellation.
-            StopPeer(owner);
+            var stoppedSessions = StopPeer(owner, pairingId);
+            if (_desktopBroker is not null)
+            {
+                var drainToken = token.IsCancellationRequested ? CancellationToken.None : token;
+                var sessionsClosed = false;
+                try
+                {
+                    await Task.WhenAll(stoppedSessions).WaitAsync(TimeSpan.FromSeconds(5), drainToken).ConfigureAwait(false);
+                    sessionsClosed = true;
+                }
+                catch { /* DrainRevokedPeerAsync will re-await any remaining session tasks. */ }
+
+                await _desktopBroker.RevokeAndDrainOwnerAsync(owner, pairingId, drainToken).ConfigureAwait(false);
+                if (sessionsClosed)
+                {
+                    lock (_gate)
+                    {
+                        if (PeerAwaitingActivation(owner) && _revokedPairingIds.GetValueOrDefault(owner) == pairingId)
+                            _desktopBrokerDrainedPeers.Add(owner);
+                    }
+                }
+            }
         }
         finally { _pairingLifecycle.Release(); }
     }

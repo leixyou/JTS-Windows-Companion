@@ -8,6 +8,7 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
 {
     private readonly object _gate = new();
     private readonly IControlGrantProvider _grants;
+    private readonly IDesktopAuthorizationHandler? _desktopAuthorization;
     private readonly TimeProvider _clock;
     private readonly DurableJobRuntime _runtime;
     private readonly ControlDispatcher _dispatcher;
@@ -19,14 +20,18 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
     private readonly Task _scheduler;
     private bool _stopping;
 
-    public CompanionControlHost(DurableJobStore store, IControlGrantProvider grants, IJobExecutor executor, TimeProvider? clock = null)
+    public CompanionControlHost(DurableJobStore store, IControlGrantProvider grants, IJobExecutor executor,
+        TimeProvider? clock = null, IDesktopAuthorizationHandler? desktopAuthorization = null)
     {
         _grants = grants ?? throw new ArgumentNullException(nameof(grants)); _clock = clock ?? TimeProvider.System;
+        _desktopAuthorization = desktopAuthorization;
         _runtime = new DurableJobRuntime(store, this, executor, _clock);
         _dispatcher = new ControlDispatcher(this, store, _runtime);
         _scheduler = Task.Run(ScheduleAsync);
         Wake(); // Reconcile previously queued explicit detached jobs through fresh authorization.
     }
+
+    internal IDesktopAuthorizationHandler? DesktopAuthorization => _desktopAuthorization;
 
     public Task Completion => _scheduler;
 
@@ -151,10 +156,26 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
         {
             RequireRunning();
             if (PeerGrantBlocked(owner, grantId) || _revoked.Contains((owner, grantId)) || grant is null || grant.OwnerDeviceId != owner || grant.GrantId != grantId
-                || grant.ExpiresAt <= _clock.GetUtcNow() || !grant.Allows(operation))
+                || grant.ExpiresAt <= _clock.GetUtcNow() || !AllowsOperation(grant, operation))
                 throw new ControlProtocolException("CONTROL_GRANT_REJECTED");
             return grant;
         }
+    }
+
+    internal bool AllowsOperation(ControlGrant grant, ControlOperation operation)
+        => operation == ControlOperation.AuthorizeDesktop
+            ? _desktopAuthorization is not null && (grant.Allows(ControlOperation.AuthorizeDesktop) || grant.Allows(ControlOperation.Status))
+            : grant.Allows(operation);
+
+    internal string[] GetCapabilities(ControlGrant grant)
+    {
+        var names = grant.Operations
+            .Where(op => op != ControlOperation.AuthorizeDesktop || _desktopAuthorization is not null)
+            .Select(ControlWire.Name)
+            .ToHashSet(StringComparer.Ordinal);
+        if (_desktopAuthorization is not null && grant.Allows(ControlOperation.Status))
+            names.Add(ControlWire.Name(ControlOperation.AuthorizeDesktop));
+        return names.Order(StringComparer.Ordinal).ToArray();
     }
 
     async ValueTask<bool> IJobGrantAuthority.CanExecuteAsync(JobBinding binding, CancellationToken cancellationToken)

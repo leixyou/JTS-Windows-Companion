@@ -27,12 +27,27 @@ public sealed partial class EnrollmentCoordinator
             // A delayed old request may confirm its existing tombstone, but must never cancel a newer epoch.
             if (record?.RevokedAt is null) throw RevocationRequest.Invalid();
             await _grants.RevokeAsync(request.ControllerDeviceId, grant, token).ConfigureAwait(false);
+            if (_desktopGrants is not null)
+                await _desktopGrants.RevokeByOwnerOrPairingAsync(request.ControllerDeviceId, epoch, token).ConfigureAwait(false);
         }
         else
         {
-            await _revokePairing(request.ControllerDeviceId, epoch, token).ConfigureAwait(false);
+            Exception? deferredDrainError = null;
+            try { await _revokePairing(request.ControllerDeviceId, epoch, token).ConfigureAwait(false); }
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is TimeoutException or IOException)
+            {
+                if ((await _pairings.FindAsync(request.ControllerDeviceId, CancellationToken.None).ConfigureAwait(false))?.PairingId == epoch)
+                    throw;
+                deferredDrainError = ex;
+            }
             await _revokeGrant(request.ControllerDeviceId, grant, CancellationToken.None).ConfigureAwait(false);
+            if (_desktopGrants is not null)
+                await _desktopGrants.RevokeByOwnerOrPairingAsync(request.ControllerDeviceId, epoch, CancellationToken.None).ConfigureAwait(false);
+            if (deferredDrainError is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(deferredDrainError).Throw();
             await _drainPeer!(request.ControllerDeviceId, token).ConfigureAwait(false);
+            if (_desktopBroker is not null)
+                await _desktopBroker.RevokeAndDrainOwnerAsync(request.ControllerDeviceId, epoch, token).ConfigureAwait(false);
         }
         if (attempt is not null) _store.Save(attempt with { State = "revoked", SecretBase64 = "", ErrorCode = null });
     }

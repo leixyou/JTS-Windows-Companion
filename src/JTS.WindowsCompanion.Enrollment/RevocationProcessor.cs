@@ -65,6 +65,6 @@ internal sealed class RevocationProcessor : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (Exception e) when (IsRetryable(e)) { /* Pending is not success. Retry the same signed receipt after a lost acknowledgement. */ }
     }
-    private static bool IsRetryable(Exception e) => e is HttpRequestException or OperationCanceledException or TimeoutException or RelayProtocolException or EnrollmentException or CryptographicException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException or FormatException;
+    private static bool IsRetryable(Exception e) => e is HttpRequestException or OperationCanceledException or TimeoutException or RelayProtocolException or EnrollmentException or IOException or CryptographicException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException or FormatException;
     public void Dispose() => _journal.Dispose();
 }

@@ -16,6 +16,8 @@ public sealed partial class EnrollmentCoordinator : IDisposable
     private readonly EnrollmentAttemptStore _store;
     private readonly DurableRelayPairingStore _pairings;
     private readonly DurableControlGrantStore _grants;
+    private readonly DurableDesktopGrantStore? _desktopGrants;
+    private readonly IDesktopBrokerClient? _desktopBroker;
     private readonly IEnrollmentRelay _relay;
     private readonly RelayEndpointIdentity _identity;
     private readonly string _spki, _origin;
@@ -28,21 +30,24 @@ public sealed partial class EnrollmentCoordinator : IDisposable
         Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants,
         Func<string, Guid, CancellationToken, ValueTask> revokePairing, Func<string, Guid, CancellationToken, ValueTask> revokeGrant,
         Func<string, Guid, CancellationToken, ValueTask> activatePairing,
-        RelayControlClient? managementRelay = null, Func<string, CancellationToken, ValueTask>? drainPeer = null)
+        RelayControlClient? managementRelay = null, Func<string, CancellationToken, ValueTask>? drainPeer = null,
+        DurableDesktopGrantStore? desktopGrants = null, IDesktopBrokerClient? desktopBroker = null)
         : this(path, relayOrigin, spki, identity, protector, checkPath, pairings, grants, revokePairing, revokeGrant, activatePairing,
             new EnrollmentRelayClient(new Uri(relayOrigin)), TimeProvider.System, null,
-            managementRelay is null ? null : new RevocationRelayClient(managementRelay), drainPeer) { }
+            managementRelay is null ? null : new RevocationRelayClient(managementRelay), drainPeer, desktopGrants, desktopBroker) { }
     internal EnrollmentCoordinator(string path, string relayOrigin, string spki, RelayEndpointIdentity identity, ITaskPayloadProtector protector,
         Action<string> checkPath, DurableRelayPairingStore pairings, DurableControlGrantStore grants,
         Func<string, Guid, CancellationToken, ValueTask> revokePairing, Func<string, Guid, CancellationToken, ValueTask> revokeGrant,
         Func<string, Guid, CancellationToken, ValueTask> activatePairing,
         IEnrollmentRelay relay, TimeProvider clock, Action<string>? checkpoint = null,
-        IRevocationRelay? revocations = null, Func<string, CancellationToken, ValueTask>? drainPeer = null)
+        IRevocationRelay? revocations = null, Func<string, CancellationToken, ValueTask>? drainPeer = null,
+        DurableDesktopGrantStore? desktopGrants = null, IDesktopBrokerClient? desktopBroker = null)
     {
         _origin = EnrollmentCode.CanonicalOrigin(relayOrigin); _spki = spki; _identity = identity;
         if (EnrollmentCrypto.Hash(EnrollmentCrypto.Base64(spki, 512)) != identity.DeviceId || pairings.LocalDeviceId != identity.DeviceId)
             throw new EnrollmentException("ENROLLMENT_IDENTITY_MISMATCH");
-        _store = new(path, identity.DeviceId, protector, checkPath); _pairings = pairings; _grants = grants; _relay = relay; _clock = clock;
+        _store = new(path, identity.DeviceId, protector, checkPath); _pairings = pairings; _grants = grants;
+        _desktopGrants = desktopGrants; _desktopBroker = desktopBroker; _relay = relay; _clock = clock;
         _revokePairing = revokePairing; _revokeGrant = revokeGrant; _activatePairing = activatePairing; _checkpoint = checkpoint; _drainPeer = drainPeer;
         if (revocations is not null)
         {
@@ -121,7 +126,9 @@ public sealed partial class EnrollmentCoordinator : IDisposable
                     await AdvanceAsync(attempt, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch (TimeoutException) when (_store.Attempts.Single(a => a.InvitationId == attempt.InvitationId).State is "committing" or "revoking")
+                catch (Exception e) when ((e is TimeoutException
+                    || (e is IOException and not (EnrollmentException or PairingStoreException or ControlPolicyException)))
+                    && _store.Attempts.Single(a => a.InvitationId == attempt.InvitationId).State is "committing" or "revoking")
                 {
                     var latest = _store.Attempts.Single(a => a.InvitationId == attempt.InvitationId);
                     var pending = latest.State == "revoking" ? "ENROLLMENT_REVOCATION_PENDING" : "ENROLLMENT_ACTIVATION_PENDING";
@@ -165,7 +172,9 @@ public sealed partial class EnrollmentCoordinator : IDisposable
                     throw new EnrollmentException("ENROLLMENT_PAIRING_CONFLICT");
                 if (page.Count < 64) break;
             }
-            if (_grants.ListLocally().Any(g => g.GrantId == request.GrantID)) throw new EnrollmentException("ENROLLMENT_GRANT_CONFLICT");
+            if (_grants.ListLocally().Any(g => g.GrantId == request.GrantID)
+                || (_desktopGrants is not null && _desktopGrants.ListLocally().Any(g => g.DesktopGrantId == request.GrantID || g.DesktopGrantId == request.FileGrantID || g.DesktopGrantId == request.RdpGrantID || g.DesktopGrantId == request.PairingID)))
+                throw new EnrollmentException("ENROLLMENT_GRANT_CONFLICT");
             var enrollment = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, name = Environment.MachineName,
                 installationState = "installedAwaitingRelayAdmission", relayURL = _origin, peerSPKIBase64 = _spki, peerDeviceID = _identity.DeviceId,
                 pairingID = request.PairingID, grantID = request.GrantID, fileGrantID = request.FileGrantID, rdpGrantID = request.RdpGrantID,
@@ -228,9 +237,22 @@ public sealed partial class EnrollmentCoordinator : IDisposable
     private async Task RevokeCoreAsync(EnrollmentAttempt a)
     {
         var request = VerifiedRequest(a);
-        await _revokePairing(request.ControllerDeviceID, request.PairingID, CancellationToken.None).ConfigureAwait(false);
+        Exception? deferredDrainError = null;
+        try { await _revokePairing(request.ControllerDeviceID, request.PairingID, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is TimeoutException or IOException)
+        {
+            if ((await _pairings.FindAsync(request.ControllerDeviceID, CancellationToken.None).ConfigureAwait(false))?.PairingId == request.PairingID)
+                throw;
+            deferredDrainError = ex;
+        }
         await _revokeGrant(request.ControllerDeviceID, request.GrantID, CancellationToken.None).ConfigureAwait(false);
+        if (_desktopGrants is not null)
+            await _desktopGrants.RevokeByOwnerOrPairingAsync(request.ControllerDeviceID, request.PairingID, CancellationToken.None).ConfigureAwait(false);
+        if (deferredDrainError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(deferredDrainError).Throw();
         if (_drainPeer is not null) await _drainPeer(request.ControllerDeviceID, CancellationToken.None).ConfigureAwait(false);
+        if (_desktopBroker is not null)
+            await _desktopBroker.RevokeAndDrainOwnerAsync(request.ControllerDeviceID, request.PairingID, CancellationToken.None).ConfigureAwait(false);
         _store.Save(a with { State = "revoked", SecretBase64 = "", ErrorCode = null });
     }
     public void Dispose() { _revocations?.Dispose(); _store.Dispose(); if (_relay is IDisposable d) d.Dispose(); _gate.Dispose(); }
