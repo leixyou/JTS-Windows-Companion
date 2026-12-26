@@ -7,6 +7,7 @@
     <ProjectReference Include="../JTS.WindowsCompanion.Control/JTS.WindowsCompanion.Control.csproj" />
     <ProjectReference Include="../JTS.WindowsCompanion.WorkerService/JTS.WindowsCompanion.WorkerService.csproj" />
     <ProjectReference Include="../JTS.WindowsCompanion.Execution/JTS.WindowsCompanion.Execution.csproj" />
+    <InternalsVisibleTo Include="JTS.WindowsCompanion.UnattendedSetup" />
     <InternalsVisibleTo Include="JTS.WindowsCompanion.UnattendedInstallation.Tests" />
   </ItemGroup>
 </Project>

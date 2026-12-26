@@ -64,8 +64,11 @@ internal sealed class WindowsServiceInspection : IDisposable
             ScmNative.Require(ScmNative.GetNamedSecurityInfo(current, 1, 5, out _, out _, out _, out _, out var descriptor) == 0);
             try
             {
-                WorkerServicePolicy.ValidateProgramObject(ParseSecurity(descriptor, checked((int)ScmNative.GetSecurityDescriptorLength(descriptor))),
-                    current == full || current == leafDirectory);
+                var isLeafOrProgramDir = string.Equals(current, full, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(current, leafDirectory, StringComparison.OrdinalIgnoreCase);
+                WorkerServicePolicy.ValidateProgramObject(
+                    ParseSecurity(descriptor, checked((int)ScmNative.GetSecurityDescriptorLength(descriptor)), allowCallbackAces: !isLeafOrProgramDir),
+                    isLeafOrProgramDir);
             }
             finally { ScmNative.LocalFree(descriptor); }
             current = Path.GetDirectoryName(current);
@@ -73,16 +76,23 @@ internal sealed class WindowsServiceInspection : IDisposable
         if (File.Exists(Path.ChangeExtension(full, ".dll")) || File.Exists(Path.ChangeExtension(full, ".runtimeconfig.json")))
             throw new WorkerServiceException("WORKER_SINGLE_FILE_REQUIRED");
     }
-    private static SecurityFacts ParseSecurity(IntPtr pointer, int size)
+    private static SecurityFacts ParseSecurity(IntPtr pointer, int size, bool allowCallbackAces = false)
     {
         if (pointer == IntPtr.Zero || size is < 20 or > 65536) throw new WorkerServiceException("WORKER_ACL_INVALID");
         var bytes = new byte[size]; Marshal.Copy(pointer, bytes, 0, size);
+        return ParseSecurityBytes(bytes, allowCallbackAces);
+    }
+    internal static SecurityFacts ParseSecurityBytes(byte[] bytes, bool allowCallbackAces = false)
+    {
+        if (bytes is not { Length: >= 20 and <= 65536 }) throw new WorkerServiceException("WORKER_ACL_INVALID");
         var security = new RawSecurityDescriptor(bytes, 0);
         if (security.Owner is null || security.DiscretionaryAcl is null) throw new WorkerServiceException("WORKER_ACL_INVALID");
         var entries = new List<AccessEntry>();
         foreach (var item in security.DiscretionaryAcl)
         {
-            if (item is not CommonAce ace || ace.IsCallback || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
+            if (item is not QualifiedAce ace
+                || (!allowCallbackAces && (item is not CommonAce || ace.IsCallback))
+                || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
                 throw new WorkerServiceException("WORKER_ACL_INVALID");
             entries.Add(new AccessEntry(ace.SecurityIdentifier.Value, ace.AccessMask, ace.AceQualifier == AceQualifier.AccessAllowed,
                 (ace.AceFlags & AceFlags.InheritOnly) != 0));

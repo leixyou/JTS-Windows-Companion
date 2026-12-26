@@ -47,24 +47,34 @@ internal static class WindowsAuthorityProvisioning
     {
         file ??= paths.Intent;
         ProvisioningPaths.RejectLinks(file);
+        var stageParent = Path.GetDirectoryName(paths.Stage);
         for (string? path = file; path is not null; path = Path.GetDirectoryName(path))
         {
-            var guarded = path == file || path == paths.Stage || path == Path.GetDirectoryName(paths.Stage) || path == paths.Root;
+            var guarded = string.Equals(path, file, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, paths.Stage, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, stageParent, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, paths.Root, StringComparison.OrdinalIgnoreCase);
             var sections = AccessControlSections.Owner | AccessControlSections.Access;
             FileSystemSecurity acl = Directory.Exists(path) ? new DirectoryInfo(path).GetAccessControl(sections) : new FileInfo(path).GetAccessControl(sections);
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            if (descriptor.Owner is null || descriptor.DiscretionaryAcl is null) throw new ProvisioningException("PROVISION_INTENT_ACL_REJECTED");
-            var entries = new List<ProvisioningAccessEntry>();
-            foreach (var item in descriptor.DiscretionaryAcl)
-            {
-                if (item is not CommonAce ace || ace.IsCallback || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
-                    throw new ProvisioningException("PROVISION_INTENT_ACL_REJECTED");
-                entries.Add(new(ace.SecurityIdentifier.Value, ace.AccessMask, ace.AceQualifier == AceQualifier.AccessAllowed,
-                    (ace.AceFlags & AceFlags.InheritOnly) != 0));
-            }
-            ProvisioningIntentAccess.Require(new(descriptor.Owner.Value,
-                (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, entries.ToArray()), guarded);
+            ProvisioningIntentAccess.Require(ParseIntentSecurityDescriptor(descriptor, guarded), guarded);
         }
+    }
+
+    internal static ProvisioningSecurity ParseIntentSecurityDescriptor(RawSecurityDescriptor descriptor, bool guarded)
+    {
+        if (descriptor.Owner is null || descriptor.DiscretionaryAcl is null) throw new ProvisioningException("PROVISION_INTENT_ACL_REJECTED");
+        var entries = new List<ProvisioningAccessEntry>();
+        foreach (var item in descriptor.DiscretionaryAcl)
+        {
+            if (item is not QualifiedAce ace
+                || (guarded && (item is not CommonAce || ace.IsCallback))
+                || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
+                throw new ProvisioningException("PROVISION_INTENT_ACL_REJECTED");
+            entries.Add(new(ace.SecurityIdentifier.Value, ace.AccessMask, ace.AceQualifier == AceQualifier.AccessAllowed,
+                (ace.AceFlags & AceFlags.InheritOnly) != 0));
+        }
+        return new(descriptor.Owner.Value, (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, entries.ToArray());
     }
 
     private sealed class WindowsIdentityFactory : IProvisioningIdentityFactory

@@ -1048,9 +1048,19 @@ internal sealed partial class SetupWindow : Window
             RefreshLocalizedText();
             return installed;
         }
-        catch
+        catch (Exception error)
         {
-            _presence = CompanionInstallationPresence.NeedsReview;
+            if (_serviceHooks?.InstallAsync is null && OperatingSystem.IsWindows())
+            {
+                try { _presence = WindowsInstallationPresence.Inspect(); }
+                catch { _presence = CompanionInstallationPresence.NeedsReview; }
+            }
+            else
+            {
+                _presence = error is UnattendedInstallationException { Code: "INSTALL_FAILED_ROLLED_BACK" }
+                    ? CompanionInstallationPresence.Absent
+                    : CompanionInstallationPresence.NeedsReview;
+            }
             ExitCode = 1;
             throw;
         }

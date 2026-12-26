@@ -9,6 +9,10 @@ namespace JTS.WindowsCompanion.UnattendedInstallation;
 [SupportedOSPlatform("windows")]
 internal sealed class ProvisioningProcess : IDisposable
 {
+    // CREATE_SUSPENDED (0x4) | CREATE_UNICODE_ENVIRONMENT (0x400) | CREATE_NO_WINDOW (0x08000000).
+    // Never pass EXTENDED_STARTUPINFO_PRESENT (0x00080000): advapi32!CreateProcessWithTokenW rejects 0x8000B with ERROR_INVALID_PARAMETER (87).
+    internal const uint CreationFlags = 0x4 | 0x400 | 0x08000000;
+
     private readonly SafeFileHandle _job = ProvisioningNative.CreateJobObject(IntPtr.Zero, IntPtr.Zero);
     private SafeFileHandle? _process, _thread;
     private bool _contained;
@@ -21,28 +25,29 @@ internal sealed class ProvisioningProcess : IDisposable
         { Basic = new ProvisioningNative.BasicLimit { Flags = 0x2000 } }; // KILL_ON_JOB_CLOSE; no breakaway.
         ProvisioningNative.Require(ProvisioningNative.SetInformationJobObject(_job, 9, ref limits,
             (uint)Marshal.SizeOf<ProvisioningNative.ExtendedLimit>()));
-        using var attributes = new ProvisioningJobAttribute(_job.DangerousGetHandle());
         var desktopPointer = Marshal.StringToHGlobalUni(desktop);
         var environmentPointer = Marshal.StringToHGlobalUni(environment);
         try
         {
-            var startup = new ProvisioningNative.StartupInfoEx
+            var startup = new ProvisioningNative.StartupInfo
             {
-                Info = new ProvisioningNative.StartupInfo
-                { Size = (uint)Marshal.SizeOf<ProvisioningNative.StartupInfoEx>(), Desktop = desktopPointer },
-                Attributes = attributes.Pointer,
+                Size = (uint)Marshal.SizeOf<ProvisioningNative.StartupInfo>(),
+                Desktop = desktopPointer,
             };
             // No LOGON_NETCREDENTIALS_ONLY, automatic profile unload, inherited handles or ambient cwd/env.
-            // JOB_LIST associates the process inside creation, before any application code can execute.
+            // Create suspended, assign to the kill-on-close job before the primary thread executes any code,
+            // verify containment and restricted token identity, then resume.
             var info = ProvisioningPrivileges.Run(() =>
             {
                 ProvisioningNative.Require(ProvisioningNative.CreateProcessWithToken(token, 0, executable,
-                    new StringBuilder(command), 0x4 | 0x400 | 0x80000 | 0x08000000,
+                    new StringBuilder(command), CreationFlags,
                     environmentPointer, Path.GetDirectoryName(executable)!, ref startup, out var created),
                     "PROVISION_PROCESS_CREATE_FAILED");
                 return created;
             }, "SeImpersonatePrivilege");
             _process = new SafeFileHandle(info.Process, true); _thread = new SafeFileHandle(info.Thread, true);
+            ProvisioningNative.Require(ProvisioningNative.AssignProcessToJobObject(_job, _process),
+                "PROVISION_PROCESS_CONTAINMENT_FAILED");
             ProvisioningNative.Require(ProvisioningNative.IsProcessInJob(_process, _job, out _contained)
                 && _contained, "PROVISION_PROCESS_CONTAINMENT_FAILED");
             ProvisioningToken.VerifyProcess(_process, sid);
@@ -107,33 +112,4 @@ internal sealed class ProvisioningProcess : IDisposable
         return accounting.ActiveProcesses;
     }
     public void Dispose() { _job.Dispose(); _thread?.Dispose(); _process?.Dispose(); }
-}
-
-[SupportedOSPlatform("windows")]
-internal sealed class ProvisioningJobAttribute : IDisposable
-{
-    internal IntPtr Pointer { get; private set; }
-    private IntPtr _value;
-    private bool _initialized;
-    internal ProvisioningJobAttribute(IntPtr job)
-    {
-        nuint size = 0; ProvisioningNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
-        ProvisioningNative.Require(size is > 0 and <= 1_048_576);
-        Pointer = Marshal.AllocHGlobal(checked((nint)size));
-        try
-        {
-            _value = Marshal.AllocHGlobal(IntPtr.Size);
-            ProvisioningNative.Require(ProvisioningNative.InitializeProcThreadAttributeList(Pointer, 1, 0, ref size));
-            _initialized = true; Marshal.WriteIntPtr(_value, job);
-            ProvisioningNative.Require(ProvisioningNative.UpdateProcThreadAttribute(Pointer, 0, 0x0002000D,
-                _value, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
-        }
-        catch { Dispose(); throw; }
-    }
-    public void Dispose()
-    {
-        if (_initialized) { ProvisioningNative.DeleteProcThreadAttributeList(Pointer); _initialized = false; }
-        if (_value != IntPtr.Zero) { Marshal.FreeHGlobal(_value); _value = IntPtr.Zero; }
-        if (Pointer != IntPtr.Zero) { Marshal.FreeHGlobal(Pointer); Pointer = IntPtr.Zero; }
-    }
 }

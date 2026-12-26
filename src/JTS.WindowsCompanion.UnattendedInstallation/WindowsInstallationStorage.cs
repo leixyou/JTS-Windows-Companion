@@ -67,7 +67,7 @@ internal sealed class WindowsInstallationStorage : IDisposable
     internal string Live => Path.Combine(Root, "authority");
     internal string JournalPath => Path.Combine(Root, ".install", "transaction.json");
     private readonly FileStream _lease;
-    private bool _programOwned, _stageOwned, _published;
+    private bool _programOwned, _stageOwned, _sharedOwned, _published;
     internal WindowsInstallationStorage(Guid enrollment)
     {
         ProgramDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "JTS Terminal", "Companion25", enrollment.ToString("D"));
@@ -78,7 +78,12 @@ internal sealed class WindowsInstallationStorage : IDisposable
         _lease = new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
-            RequireAbsent(Live); RequireAbsent(JournalPath); RequireAbsent(JournalPath + ".pending"); RequireAbsent(ProgramDirectory); RequireAbsent(Stage);
+            RequireAbsent(Live);
+            RequireAbsent(JournalPath + ".pending");
+            _ = ArchiveRolledBackJournalIfPresent(JournalPath, DateTimeOffset.UtcNow);
+            RequireAbsent(JournalPath);
+            RequireAbsent(ProgramDirectory);
+            RequireAbsent(Stage);
         }
         catch { _lease.Dispose(); throw; }
     }
@@ -110,14 +115,65 @@ internal sealed class WindowsInstallationStorage : IDisposable
         var configBytes = InstallationPublishedContract.SerializeAuthorityConfiguration(snapshot, ProgramDirectory);
         WriteNew(Path.Combine(State, "authority.json"), configBytes);
         CreateNew(Path.Combine(Root, "shared"), InstallationPublishedContract.BuildSharedDirectorySddl(snapshot.Authority!.Sid, snapshot.Worker!.Sid));
+        _sharedOwned = true;
         Directory.Move(State, Live); _published = true;
     }
     internal void RetainFailedFiles()
     {
         // Recoverable quarantine, not recursive deletion; only paths this in-process transaction created.
         if (_published) { RequireAbsent(Stage + ".failed-live"); Directory.Move(Live, Stage + ".failed-live"); _published = false; }
+        if (_sharedOwned) { RequireAbsent(Stage + ".failed-shared"); Directory.Move(Path.Combine(Root, "shared"), Stage + ".failed-shared"); _sharedOwned = false; }
         if (_stageOwned) { RequireAbsent(Stage + ".failed"); Directory.Move(Stage, Stage + ".failed"); _stageOwned = false; }
         if (_programOwned) { RequireAbsent(ProgramDirectory + ".failed"); Directory.Move(ProgramDirectory, ProgramDirectory + ".failed"); _programOwned = false; }
+    }
+    internal static string? ArchiveRolledBackJournalIfPresent(string journalPath, DateTimeOffset nowUtc)
+    {
+        var fullJournalPath = Path.GetFullPath(journalPath);
+        RequireAbsent(fullJournalPath + ".pending");
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(fullJournalPath);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        if ((attributes & FileAttributes.Directory) != 0)
+            throw new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW");
+
+        InstallSnapshot previous;
+        try
+        {
+            previous = InstallJournal.Read(fullJournalPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW");
+        }
+
+        if (previous.Phase != InstallPhase.RolledBack)
+            throw new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW");
+
+        var installDir = Path.GetDirectoryName(fullJournalPath)
+            ?? throw new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW");
+        var ticks = nowUtc.UtcTicks;
+        string archivePath;
+        do
+        {
+            archivePath = Path.Combine(installDir, $"rolledback-{previous.EnrollmentId:D}-{ticks}.json");
+            ticks = checked(ticks + 1);
+        }
+        while (File.Exists(archivePath) || Directory.Exists(archivePath));
+
+        InstallJournal.RejectLinks(archivePath);
+        File.Move(fullJournalPath, archivePath, overwrite: false);
+        return archivePath;
     }
     private static void EnsureParent(string path) => EnsurePrivate(path, ReadAcl);
     private static void EnsurePrivate(string path, string sddl)
@@ -154,22 +210,30 @@ internal sealed class WindowsInstallationStorage : IDisposable
         catch (DirectoryNotFoundException) { return; }
         throw new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW");
     }
-    private static void RequireSafeAncestors(string path)
+    internal static void RequireSafeAncestors(string path)
     {
         for (string? current = path; current is not null; current = Path.GetDirectoryName(current))
         {
             var acl = new DirectoryInfo(current).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            static bool Trusted(string? sid) => sid is "S-1-5-32-544" or "S-1-5-18" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-            if (!Trusted(descriptor.Owner?.Value) || descriptor.DiscretionaryAcl is null) throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
-            foreach (var entry in descriptor.DiscretionaryAcl)
-            {
-                if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
-                    throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
-                if (ace.AceQualifier == AceQualifier.AccessAllowed && (ace.AceFlags & AceFlags.InheritOnly) == 0
-                    && !Trusted(ace.SecurityIdentifier.Value) && (ace.AccessMask & 0x500D0040) != 0)
-                    throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
-            }
+            ValidateSafeAncestorDescriptor(descriptor);
+        }
+    }
+    internal static void ValidateSafeAncestorDescriptor(RawSecurityDescriptor descriptor)
+    {
+        static bool Trusted(string? sid) => sid is "S-1-5-32-544" or "S-1-5-18" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        if (!Trusted(descriptor.Owner?.Value) || descriptor.DiscretionaryAcl is null)
+            throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
+        foreach (var entry in descriptor.DiscretionaryAcl)
+        {
+            // OS ancestor roots (C:\, C:\Program Files, C:\ProgramData) may carry Windows conditional callback ACEs
+            // (e.g., WIN://SYSAPPID read/execute for ALL APPLICATION PACKAGES). Evaluate conditional AccessAllowed
+            // masks conservatively as active so untrusted write/delete/change-DACL/owner remains strictly rejected.
+            if (entry is not QualifiedAce ace || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
+                throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
+            if (ace.AceQualifier == AceQualifier.AccessAllowed && (ace.AceFlags & AceFlags.InheritOnly) == 0
+                && !Trusted(ace.SecurityIdentifier.Value) && (ace.AccessMask & 0x500D0040) != 0)
+                throw new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED");
         }
     }
     public void Dispose() => _lease.Dispose();

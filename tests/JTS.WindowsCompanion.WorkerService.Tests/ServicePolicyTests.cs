@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Xunit;
 
@@ -99,5 +102,68 @@ public sealed class ServicePolicyTests
         Assert.Throws<WorkerServiceException>(() => buffer.String(buffer.Pointer - 2));
         Marshal.Copy(Encoding.Unicode.GetBytes("abcde"), 0, buffer.Pointer, bytes.Length);
         Assert.Throws<WorkerServiceException>(() => buffer.String(buffer.Pointer));
+    }
+    [Fact]
+    public void CallbackAcesOnOsAncestorsAreEvaluatedConservativelyAndRejectedOnLeafAndServiceObjects()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        VerifyCallbackAcesAndRealProgramFilesWindows();
+    }
+    [SupportedOSPlatform("windows")]
+    private static void VerifyCallbackAcesAndRealProgramFilesWindows()
+    {
+        var readExecBytes = BuildCallbackDescriptorBytes(0x001200A9);
+        var ancestorFacts = WindowsServiceInspection.ParseSecurityBytes(readExecBytes, allowCallbackAces: true);
+        WorkerServicePolicy.ValidateProgramObject(ancestorFacts, canCreateContent: false);
+
+        // Leaf program directories/binaries and service security descriptors must continue rejecting callback ACEs!
+        Assert.Equal("WORKER_ACL_INVALID", Assert.Throws<WorkerServiceException>(() =>
+            WindowsServiceInspection.ParseSecurityBytes(readExecBytes, allowCallbackAces: false)).Code);
+
+        // Conditional untrusted write/delete/change-DACL on an OS ancestor must still be rejected!
+        var writableBytes = BuildCallbackDescriptorBytes(0x00010000);
+        var writableFacts = WindowsServiceInspection.ParseSecurityBytes(writableBytes, allowCallbackAces: true);
+        Assert.Equal("WORKER_PROGRAM_WRITABLE", Assert.Throws<WorkerServiceException>(() =>
+            WorkerServicePolicy.ValidateProgramObject(writableFacts, canCreateContent: false)).Code);
+
+        // Real Windows 10/11 C:\Program Files and C:\ descriptors must pass ancestor verification!
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        for (string? current = programFiles; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+        {
+            var acl = new DirectoryInfo(current).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var facts = WindowsServiceInspection.ParseSecurityBytes(acl.GetSecurityDescriptorBinaryForm(), allowCallbackAces: true);
+            WorkerServicePolicy.ValidateProgramObject(facts, canCreateContent: false);
+        }
+
+        // If a real single-file Companion binary exists under C:\Program Files\JTS Terminal\Companion25 (e.g. retained .failed stage), verify end-to-end VerifyProgramAcl too.
+        var companionProgramRoot = Path.Combine(programFiles, "JTS Terminal", "Companion25");
+        if (Directory.Exists(companionProgramRoot))
+        {
+            var candidate = Directory.EnumerateFiles(companionProgramRoot, "JTS.WindowsCompanion.WorkerRunner.exe", SearchOption.AllDirectories)
+                .FirstOrDefault(static p =>
+                    !File.Exists(Path.ChangeExtension(p, ".dll"))
+                    && !File.Exists(Path.ChangeExtension(p, ".runtimeconfig.json")));
+            if (candidate is not null)
+                WindowsServiceInspection.VerifyProgramAcl(candidate);
+        }
+    }
+    [SupportedOSPlatform("windows")]
+    private static byte[] BuildCallbackDescriptorBytes(int mask)
+    {
+        var owner = new SecurityIdentifier(WorkerServicePolicy.InstallerSid);
+        var system = new SecurityIdentifier(WorkerServicePolicy.SystemSid);
+        var trustee = new SecurityIdentifier("S-1-15-2-1");
+        var dacl = new RawAcl(GenericAcl.AclRevision, 2);
+        dacl.InsertAce(0, new CommonAce(AceFlags.ContainerInherit | AceFlags.ObjectInherit, AceQualifier.AccessAllowed, 0x1F01FF, system, false, null));
+        dacl.InsertAce(1, new CommonAce(
+            AceFlags.ContainerInherit | AceFlags.ObjectInherit,
+            AceQualifier.AccessAllowed,
+            mask,
+            trustee,
+            isCallback: true,
+            opaque: [0x61, 0x72, 0x74, 0x78, 0, 0, 0, 0]));
+        var raw = new RawSecurityDescriptor(ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent, owner, system, null, dacl);
+        var bytes = new byte[raw.BinaryLength]; raw.GetBinaryForm(bytes, 0);
+        return bytes;
     }
 }

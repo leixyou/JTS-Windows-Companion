@@ -485,8 +485,8 @@ internal static class WindowsInstalledUpgrade
         if (!string.Equals(Path.GetFileName(programDirectory.TrimEnd('\\')), existing.EnrollmentId.ToString("D"), StringComparison.OrdinalIgnoreCase))
             throw new UnattendedInstallationException("INSTALL_EXISTING_CONFIGURATION_INVALID");
 
-        _ = WindowsProtectedDataPath.Require(configPath, existing.AuthoritySid);
-        _ = WindowsProtectedDataPath.Require(identityPath, existing.AuthoritySid);
+        _ = WindowsProtectedDataPath.RequireForInstaller(configPath, existing.AuthoritySid);
+        _ = WindowsProtectedDataPath.RequireForInstaller(identityPath, existing.AuthoritySid);
 
         var authorityAccount = new LocalAccountIdentity(
             LocalAccountIdentity.AccountName(existing.EnrollmentId, "authority"),
@@ -589,8 +589,8 @@ internal static class WindowsInstalledUpgrade
 
             // Atomically rewrite authority.json to schemaVersion 2 while preserving identity.sealed and all SQLite stores.
             WriteAuthorityConfigurationAtomically(configPath, upgradedConfigBytes, authorityAccount.Sid);
-            _ = WindowsProtectedDataPath.Require(configPath, authorityAccount.Sid);
-            _ = WindowsProtectedDataPath.Require(identityPath, authorityAccount.Sid);
+            _ = WindowsProtectedDataPath.RequireForInstaller(configPath, authorityAccount.Sid);
+            _ = WindowsProtectedDataPath.RequireForInstaller(identityPath, authorityAccount.Sid);
 
             // Restart DesktopService first so its protected broker pipe is ready before AuthorityService opens.
             await StartAndObserveRunningAsync(desktopHandle, "DESKTOP", CancellationToken.None).ConfigureAwait(false);

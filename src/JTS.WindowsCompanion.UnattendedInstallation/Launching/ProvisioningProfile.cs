@@ -8,6 +8,13 @@ namespace JTS.WindowsCompanion.UnattendedInstallation;
 [SupportedOSPlatform("windows")]
 internal sealed class ProvisioningProfile(SafeAccessTokenHandle token)
 {
+    internal static readonly string[] RequiredPrivileges =
+    [
+        "SeBackupPrivilege",
+        "SeRestorePrivilege",
+        "SeImpersonatePrivilege",
+    ];
+
     private IntPtr _profile;
     internal void Load(string account)
     {
@@ -19,7 +26,7 @@ internal sealed class ProvisioningProfile(SafeAccessTokenHandle token)
             _profile = info.Profile;
             ProvisioningNative.Require(_profile != IntPtr.Zero, "PROVISION_PROFILE_LOAD_FAILED");
             return true;
-        }, "SeBackupPrivilege", "SeRestorePrivilege");
+        }, RequiredPrivileges);
     }
 
     internal string Directory()
@@ -37,6 +44,6 @@ internal sealed class ProvisioningProfile(SafeAccessTokenHandle token)
             ProvisioningNative.Require(ProvisioningNative.UnloadUserProfile(token, _profile), "PROVISION_PROFILE_UNLOAD_UNCONFIRMED");
             _profile = IntPtr.Zero;
             return true;
-        }, "SeBackupPrivilege", "SeRestorePrivilege");
+        }, RequiredPrivileges);
     }
 }
