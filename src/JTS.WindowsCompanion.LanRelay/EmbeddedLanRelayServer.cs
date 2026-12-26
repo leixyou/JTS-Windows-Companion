@@ -308,6 +308,7 @@ public sealed class EmbeddedLanRelayServer : IDisposable, IAsyncDisposable
                     catch (LanRelayException ex)
                     {
                         await SafeWriteErrorAsync(http, ex.HttpStatusCode, ex.Code, keepAlive: false, serverCancellationToken).ConfigureAwait(false);
+                        await GracefulCloseAfterEarlyErrorAsync(sslStream, networkStream, client, serverCancellationToken).ConfigureAwait(false);
                         break;
                     }
                 }
@@ -434,6 +435,52 @@ public sealed class EmbeddedLanRelayServer : IDisposable, IAsyncDisposable
         catch
         {
             // Ignore broken pipe when peer closed first.
+        }
+    }
+
+    /// <summary>
+    /// RFC 9112 §9.6 graceful tear-down when rejecting a request (e.g. 413 Payload Too Large) before
+    /// draining the request body: sends TLS close_notify + TCP FIN half-close and drains up to 64 KiB
+    /// briefly so Windows Winsock does not emit a TCP RST that clobbers the HTTP error response.
+    /// </summary>
+    private static async Task GracefulCloseAfterEarlyErrorAsync(
+        SslStream sslStream,
+        Stream networkStream,
+        TcpClient client,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var closeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            closeTimeout.CancelAfter(TimeSpan.FromMilliseconds(250));
+            try
+            {
+                await sslStream.ShutdownAsync().WaitAsync(closeTimeout.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                client.Client.Shutdown(SocketShutdown.Send);
+            }
+            catch
+            {
+            }
+
+            var scratch = new byte[4096];
+            var drained = 0;
+            while (drained < 65536 && !closeTimeout.IsCancellationRequested)
+            {
+                var read = await networkStream.ReadAsync(scratch, closeTimeout.Token).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                drained += read;
+            }
+        }
+        catch
+        {
         }
     }
 

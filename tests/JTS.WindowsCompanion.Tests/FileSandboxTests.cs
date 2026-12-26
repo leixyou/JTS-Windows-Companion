@@ -25,12 +25,43 @@ public sealed class FileSandboxTests
         using var root = new TemporaryDirectory();
         using var outside = new TemporaryDirectory();
         var link = Path.Combine(root.Path, "escape");
-        Directory.CreateSymbolicLink(link, outside.Path);
-        File.WriteAllText(Path.Combine(outside.Path, "secret.txt"), "secret");
-        var sandbox = new FileSandbox([new FileRoot("workspace", root.Path)]);
+        CreateDirectoryReparsePoint(link, outside.Path);
+        try
+        {
+            File.WriteAllText(Path.Combine(outside.Path, "secret.txt"), "secret");
+            var sandbox = new FileSandbox([new FileRoot("workspace", root.Path)]);
 
-        var exception = Assert.Throws<FileSandboxException>(() => sandbox.Resolve("workspace", "escape/secret.txt"));
-        Assert.Equal("REPARSE_POINT_REJECTED", exception.Code);
+            var exception = Assert.Throws<FileSandboxException>(() => sandbox.Resolve("workspace", "escape/secret.txt"));
+            Assert.Equal("REPARSE_POINT_REJECTED", exception.Code);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    private static void CreateDirectoryReparsePoint(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+        catch (IOException) when (OperatingSystem.IsWindows())
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+            {
+                Arguments = $"/d /s /c \"mklink /J \"{linkPath}\" \"{targetPath}\"\"",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            })!;
+            proc.WaitForExit(10_000);
+            if (proc.ExitCode != 0)
+            {
+                throw new IOException($"mklink /J failed with exit code {proc.ExitCode}.");
+            }
+        }
     }
 
     [Fact]

@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
@@ -14,5 +15,6 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <ProjectReference Include="../../src/JTS.WindowsCompanion.DesktopService/JTS.WindowsCompanion.DesktopService.csproj" />
+    <ProjectReference Include="../../src/JTS.WindowsCompanion.AuthorityService/JTS.WindowsCompanion.AuthorityService.csproj" />
   </ItemGroup>
 </Project>

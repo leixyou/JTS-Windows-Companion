@@ -24,7 +24,7 @@ bool SafeName(const std::wstring& name) {
 }
 
 void ValidateTable() {
-    Require(std::size(kPayloadFiles) >= 5 && std::size(kPayloadFiles) <= 128, L"BOOTSTRAP_PAYLOAD_COUNT_REJECTED");
+    Require(std::size(kPayloadFiles) >= 6 && std::size(kPayloadFiles) <= 128, L"BOOTSTRAP_PAYLOAD_COUNT_REJECTED");
     std::set<std::wstring> names; std::set<int> ids;
     unsigned long long total = 0;
     for (const auto& file : kPayloadFiles) {
@@ -39,7 +39,8 @@ void ValidateTable() {
     }
     Require(total <= 2ULL * 1024 * 1024 * 1024, L"BOOTSTRAP_PAYLOAD_SIZE_REJECTED");
     for (const auto* required : {L"jts.windowscompanion.unattendedsetup.exe", L"jts.windowscompanion.authorityservice.exe",
-        L"jts.windowscompanion.workerrunner.exe", L"jts.windowscompanion.authorityprovisioner.exe", L"jts.windowscompanion.release.json"})
+        L"jts.windowscompanion.workerrunner.exe", L"jts.windowscompanion.authorityprovisioner.exe",
+        L"jts.windowscompanion.desktopservice.exe", L"jts.windowscompanion.release.json"})
         Require(names.count(required) == 1, L"BOOTSTRAP_PAYLOAD_REQUIRED_FILE_MISSING");
 }
 

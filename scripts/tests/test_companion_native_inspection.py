@@ -86,6 +86,27 @@ class NativeBootstrapInspectionTests(unittest.TestCase):
         self.assertEqual(result["imports"], ["kernel32.dll"])
         self.assertFalse(result["managed"])
 
+    def test_seven_payload_resources_with_desktop_service_and_manifest(self):
+        names = (
+            "JTS.WindowsCompanion.AuthorityProvisioner.exe",
+            "JTS.WindowsCompanion.AuthorityService.exe",
+            "JTS.WindowsCompanion.DesktopService.exe",
+            "JTS.WindowsCompanion.UnattendedSetup.exe",
+            "JTS.WindowsCompanion.WorkerRunner.exe",
+            "JTS.WindowsCompanion.release.json",
+            "e_sqlite3.dll",
+        )
+        files = []
+        resources = [((24, 1, 1033), manifest())]
+        for index, name in enumerate(names):
+            path = Path(self.temporary.name) / name
+            content = f"payload-{index}-{name}".encode("ascii")
+            path.write_bytes(content)
+            files.append(path)
+            resources.append(((10, 200 + index, 1033), content))
+        result = inspect_bootstrap(PeFixture(resources).data, files)
+        self.assertEqual(result["verifiedPayloadResources"], 7)
+
     def test_elevation_uses_real_outer_manifest_not_decoy(self):
         fixture = PeFixture([((24, 1, 1033), manifest("asInvoker")), ((10, 200, 1033), b"payload")])
         fixture.data[-100:-80] = b"requireAdministrator"

@@ -32,7 +32,12 @@ public sealed class DurableJobPersistenceTests
                 foreach (var path in Directory.GetFiles(fixture.DirectoryPath))
                 {
                     if (path.EndsWith(".lease", StringComparison.Ordinal)) continue;
-                    var bytes = await File.ReadAllBytesAsync(path);
+                    byte[] bytes;
+                    await using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        bytes = new byte[fs.Length];
+                        _ = await fs.ReadAsync(bytes);
+                    }
                     Assert.False(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes("UNIQUE-PRIVATE-POWERSHELL-CONTENT")) >= 0);
                     Assert.False(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes("UNIQUE-PRIVATE-OUTPUT-CONTENT")) >= 0);
                 }

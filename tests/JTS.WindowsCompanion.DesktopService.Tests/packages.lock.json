@@ -98,11 +98,6 @@
           "SQLitePCLRaw.core": "2.1.12"
         }
       },
-      "System.Security.Cryptography.ProtectedData": {
-        "type": "Transitive",
-        "resolved": "10.0.12",
-        "contentHash": "wO0W8VDMeRJZakRySOmemAnrBZMwEFRlbfBtATxUiLf2I3IhSRnCp1Vt157NWptdE4IJ7eftd5n8q9LtaKHFTQ=="
-      },
       "xunit.abstractions": {
         "type": "Transitive",
         "resolved": "2.0.3",
@@ -143,6 +138,25 @@
           "xunit.extensibility.core": "[2.9.2]"
         }
       },
+      "jts.windowscompanion.authorityservice": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Control": "[2.0.0, )",
+          "JTS.WindowsCompanion.Enrollment": "[2.0.0, )",
+          "JTS.WindowsCompanion.Execution": "[2.0.0, )",
+          "JTS.WindowsCompanion.LanRelay": "[2.0.0, )",
+          "JTS.WindowsCompanion.WorkerService": "[2.0.0, )"
+        }
+      },
+      "jts.windowscompanion.control": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Core": "[2.0.0, )",
+          "JTS.WindowsCompanion.Pairing": "[2.0.0, )",
+          "JTS.WindowsCompanion.Relay": "[2.0.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.0.0, )"
+        }
+      },
       "jts.windowscompanion.core": {
         "type": "Project"
       },
@@ -161,17 +175,41 @@
           "JTS.WindowsCompanion.WorkerService": "[2.0.0, )"
         }
       },
+      "jts.windowscompanion.enrollment": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Control": "[2.0.0, )",
+          "JTS.WindowsCompanion.WorkerService": "[2.0.0, )"
+        }
+      },
       "jts.windowscompanion.execution": {
         "type": "Project",
         "dependencies": {
           "JTS.WindowsCompanion.Runtime": "[2.0.0, )"
         }
       },
+      "jts.windowscompanion.lanrelay": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Relay": "[2.0.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.0.0, )"
+        }
+      },
+      "jts.windowscompanion.pairing": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Relay": "[2.0.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.0.0, )",
+          "Microsoft.Data.Sqlite": "[10.0.12, )"
+        }
+      },
+      "jts.windowscompanion.relay": {
+        "type": "Project"
+      },
       "jts.windowscompanion.runtime": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Data.Sqlite": "[10.0.12, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.12, )"
+          "Microsoft.Data.Sqlite": "[10.0.12, )"
         }
       },
       "jts.windowscompanion.windows": {

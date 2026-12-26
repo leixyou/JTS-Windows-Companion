@@ -60,20 +60,23 @@ environment, ownership, retention and child-process boundaries. It provides no
 UAC bypass. The [owner-delegated installation CLI](../docs/RELAY_ENDPOINT_INSTALLATION.md)
 can import an existing AI-control authorization without another pairing prompt.
 
-The current schema-2 project manifest authenticates five payload files:
+The current schema-2 project manifest authenticates the five managed role
+executables plus required adjacent native DLLs (at least six payload files):
 
 | File | Role |
 | --- | --- |
-| `JTS.WindowsCompanion.UnattendedSetup.exe` | Visible first-install UI; not installed as a service |
-| `JTS.WindowsCompanion.AuthorityService.exe` | Automatic Authority network service |
+| `JTS.WindowsCompanion.UnattendedSetup.exe` | Visible first-install UI and LAN Direct / enrollment CLI; not installed as a service |
+| `JTS.WindowsCompanion.AuthorityService.exe` | Automatic Authority network and optional embedded LAN Direct service |
 | `JTS.WindowsCompanion.WorkerRunner.exe` | On-demand, separate-account Worker |
 | `JTS.WindowsCompanion.AuthorityProvisioner.exe` | One-shot identity/state initializer |
-| `e_sqlite3.dll` | Adjacent native SQLite dependency |
+| `JTS.WindowsCompanion.DesktopService.exe` | Automatic LocalSystem Desktop Broker, session capture/input host, and interactive user agent |
+| `e_sqlite3.dll` (and adjacent desktop runtime DLLs) | Adjacent native SQLite and Windows Desktop runtime dependencies |
 
-Those five files plus `JTS.WindowsCompanion.release.json` form six embedded
-bootstrap resources. Each managed EXE carries the self-contained Windows runtime
-host and managed bundle, without native extraction; SQLite remains adjacent.
-The installer later copies only the three service/initializer EXEs, authenticated
+Those signed payload files plus `JTS.WindowsCompanion.release.json` form the
+embedded bootstrap `RCDATA` resources (`200..`). Each managed EXE carries the
+self-contained Windows runtime host and managed bundle, without native
+extraction; SQLite and any required Windows Desktop native DLLs remain adjacent.
+The installer later copies only the four service/initializer EXEs, authenticated
 DLLs and manifest into protected Program Files storage. It excludes the setup UI.
 
 The script verifies each bundle's actual v6 header, allowed entry types, offsets,

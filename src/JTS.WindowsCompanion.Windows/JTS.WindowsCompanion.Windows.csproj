@@ -3,8 +3,9 @@
     <RootNamespace>JTS.WindowsCompanion</RootNamespace>
     <AssemblyName>JTS.WindowsCompanion.Windows</AssemblyName>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' or '$(JtsNextPackageBuild)' == 'true'">
     <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <UseWPF>true</UseWPF>
     <DefineConstants>$(DefineConstants);WINDOWS_UIA</DefineConstants>
   </PropertyGroup>
