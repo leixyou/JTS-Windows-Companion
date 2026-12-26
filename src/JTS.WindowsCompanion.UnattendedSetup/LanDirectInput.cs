@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text;
 using JTS.WindowsCompanion.LanRelay;
 using JTS.WindowsCompanion.UnattendedInstallation;
 
@@ -17,7 +18,8 @@ internal readonly record struct LanInterfaceCandidate(
 
 internal static class LanDirectInput
 {
-    internal const int DefaultPort = WindowsLanFirewallManager.DefaultPort;
+    internal const int DefaultPort = LanDirectInstallationOptions.DefaultPort;
+    internal const int LegacyPort = LanDirectInstallationOptions.LegacyPort;
     internal const string DefaultBindAddress = "0.0.0.0";
     internal const int MaxAdmittedControllers = 32;
 
@@ -136,6 +138,39 @@ internal static class LanDirectInput
         return result;
     }
 
+    internal static bool TryParseValidatedLanHost(string? ipOrHostText, out string canonicalHost, out IPAddress normalizedAddress)
+    {
+        canonicalHost = string.Empty;
+        normalizedAddress = IPAddress.None;
+
+        var trimmedHost = ipOrHostText?.Trim();
+        if (string.IsNullOrEmpty(trimmedHost))
+            return false;
+
+        if (trimmedHost.StartsWith('[') && trimmedHost.EndsWith(']') && trimmedHost.Length > 2)
+            trimmedHost = trimmedHost[1..^1];
+
+        if (!IPAddress.TryParse(trimmedHost, out var rawIp))
+            return false;
+
+        var ip = LanSubnetPolicy.Normalize(rawIp);
+        if (IPAddress.Any.Equals(ip)
+            || IPAddress.IPv6Any.Equals(ip)
+            || IPAddress.Broadcast.Equals(ip)
+            || !LanSubnetPolicy.IsPrivateLanOrLoopback(ip))
+        {
+            return false;
+        }
+
+        normalizedAddress = ip;
+        canonicalHost = ip.ToString();
+        return true;
+    }
+
+    /// <summary>
+    /// Formats the user-visible <c>direct://&lt;ip&gt;:&lt;port&gt;</c> endpoint alongside the internal
+    /// <c>https://&lt;ip&gt;:&lt;port&gt;/</c> placeholder origin stored in <c>authority.json</c>.
+    /// </summary>
     internal static bool TryFormatLanDisplayUrl(
         string? ipOrHostText,
         string? portText,
@@ -148,26 +183,51 @@ internal static class LanDirectInput
         if (!TryParsePort(portText, out port))
             return false;
 
-        var trimmedHost = ipOrHostText?.Trim();
-        if (string.IsNullOrEmpty(trimmedHost)
-            || !IPAddress.TryParse(trimmedHost, out var rawIp))
-        {
+        if (!TryParseValidatedLanHost(ipOrHostText, out var canonicalHost, out var ip))
             return false;
-        }
 
-        var ip = LanSubnetPolicy.Normalize(rawIp);
-        if (IPAddress.Any.Equals(ip)
-            || IPAddress.IPv6Any.Equals(ip)
-            || IPAddress.Broadcast.Equals(ip)
-            || !LanSubnetPolicy.IsPrivateLanOrLoopback(ip))
-        {
-            return false;
-        }
-
-        var hostLiteral = ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ip}]" : ip.ToString();
-        displayUrl = $"https://{hostLiteral}:{port.ToString(CultureInfo.InvariantCulture)}";
-        normalizedOrigin = displayUrl + "/";
+        var hostLiteral = ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{canonicalHost}]" : canonicalHost;
+        displayUrl = DirectEndpoint.FormatDirectUrl(canonicalHost, (ushort)port);
+        normalizedOrigin = $"https://{hostLiteral}:{port.ToString(CultureInfo.InvariantCulture)}/";
         return true;
+    }
+
+    internal static string FormatDirectEndpoint(string host, int port)
+    {
+        if (port is >= 1 and <= 65535 && TryParseValidatedLanHost(host, out var canonicalHost, out _))
+            return DirectEndpoint.FormatDirectUrl(canonicalHost, (ushort)port);
+
+        var trimmed = string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim();
+        var formattedHost = trimmed.Contains(':', StringComparison.Ordinal) && !trimmed.StartsWith('[')
+            ? $"[{trimmed}]"
+            : trimmed;
+        return string.Create(CultureInfo.InvariantCulture, $"direct://{formattedHost}:{port}");
+    }
+
+    internal static string FormatCompactHexFingerprint(string? deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+            return "—";
+
+        var trimmed = deviceId.Trim();
+        if (trimmed.Length <= 20)
+            return GroupHexBlocks(trimmed);
+
+        var prefix = GroupHexBlocks(trimmed[..12]);
+        var suffix = GroupHexBlocks(trimmed[^8..]);
+        return $"{prefix} … {suffix}";
+    }
+
+    private static string GroupHexBlocks(string raw)
+    {
+        var sb = new StringBuilder(raw.Length + raw.Length / 4);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (i > 0 && i % 4 == 0)
+                sb.Append(':');
+            sb.Append(char.ToLowerInvariant(raw[i]));
+        }
+        return sb.ToString();
     }
 
     internal static void ValidatePort(int port)
@@ -350,6 +410,7 @@ internal static class LanDirectInput
             or "LAN_CONTROLLER_SPKI_INVALID"
             or "LAN_CONTROLLER_CAPACITY_EXCEEDED"
             or "LAN_ORIGIN_MISMATCH"
+            or "DIRECT_ENDPOINT_INVALID"
             or "INSTALL_RELAY_ORIGIN_REJECTED" => code,
         _ => "SETUP_OPERATION_FAILED",
     };

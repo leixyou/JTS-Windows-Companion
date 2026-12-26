@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -45,6 +46,8 @@ internal sealed partial class SetupWindow
     private TextBlock _copyInfoButtonText = null!;
 
     private StackPanel _lanCardContent = null!;
+    private Border _lanAmberNoticeBorder = null!;
+    private TextBlock _lanAmberNoticeText = null!;
     private TextBlock _lanIpLabelText = null!;
     private ComboBox _lanIpCombo = null!;
     private Button _refreshLanIpsButton = null!;
@@ -52,22 +55,15 @@ internal sealed partial class SetupWindow
     private TextBlock _refreshButtonText = null!;
     private TextBlock _lanPortLabelText = null!;
     private TextBox _lanPortBox = null!;
-    private TextBlock _lanUrlLabelText = null!;
-    private TextBox _lanUrlPreviewBox = null!;
-    private Button _copyLanUrlButton = null!;
-    private ContentControl _copyUrlIconHost = null!;
-    private TextBlock _copyUrlButtonText = null!;
-
-    private StackPanel _lanInstallSection = null!;
-    private Button _advancedToggleButton = null!;
-    private ContentControl _advancedChevronHost = null!;
-    private TextBlock _advancedToggleText = null!;
+    private CheckBox _allowWin10Tls12CheckBox = null!;
+    private TextBlock _allowWin10Tls12LabelText = null!;
+    private Border _activeDirectPortPillBorder = null!;
+    private Ellipse _activeDirectPortPillDot = null!;
+    private TextBlock _activeDirectPortPillText = null!;
     private Button _installLanDirectButton = null!;
     private ContentControl _installShieldIconHost = null!;
     private TextBlock _installLanDirectButtonText = null!;
-    private Grid _advancedSpkiContainer = null!;
-    private TextBox _lanControllerSpkiBox = null!;
-    private TextBlock _lanControllerSpkiWatermark = null!;
+    private StackPanel _lanFirewallCaptionRow = null!;
     private TextBlock _lanFirewallCaptionText = null!;
 
     private StackPanel _externalCardContent = null!;
@@ -79,6 +75,35 @@ internal sealed partial class SetupWindow
     private TextBlock _externalSkipHintText = null!;
 
     private TextBlock _card2TitleText = null!;
+    private Border _directExpiryPillBorder = null!;
+    private Ellipse _directExpiryPillDot = null!;
+    private TextBlock _directExpiryPillText = null!;
+
+    private StackPanel _lanCard2Content = null!;
+    private TextBlock _lanCard2SubtitleText = null!;
+    private TextBox _directCodeBox = null!;
+    private TextBlock _directCodeWatermarkText = null!;
+    private Button _copyDirectCodeButton = null!;
+    private ContentControl _copyDirectCodeIconHost = null!;
+    private TextBlock _copyDirectCodeButtonText = null!;
+    private Button _regenerateDirectCodeButton = null!;
+    private ContentControl _regenerateDirectCodeIconHost = null!;
+    private TextBlock _regenerateDirectCodeButtonText = null!;
+
+    private Border _approvalCardBorder = null!;
+    private ContentControl _approvalBellIconHost = null!;
+    private TextBlock _approvalHeaderText = null!;
+    private TextBlock _approvalFingerprintPrefixText = null!;
+    private Border _approvalFingerprintPillBorder = null!;
+    private TextBlock _approvalFingerprintValueText = null!;
+    private Button _approveDirectButton = null!;
+    private ContentControl _approveDirectIconHost = null!;
+    private TextBlock _approveDirectButtonText = null!;
+    private Button _rejectDirectButton = null!;
+    private ContentControl _rejectDirectIconHost = null!;
+    private TextBlock _rejectDirectButtonText = null!;
+
+    private StackPanel _externalCard2Content = null!;
     private TextBlock _card2CodeLabelText = null!;
     private Border _codeInputBorder = null!;
     private PasswordBox _codeBox = null!;
@@ -102,7 +127,7 @@ internal sealed partial class SetupWindow
         Title = SetupText.Title;
         Width = 920;
         Height = 680;
-        MinWidth = 820;
+        MinWidth = 840;
         MinHeight = 640;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.CanResize;
@@ -264,7 +289,7 @@ internal sealed partial class SetupWindow
     {
         var body = new StackPanel
         {
-            Margin = new Thickness(28, 6, 28, 10),
+            Margin = new Thickness(28, 5, 28, 10),
         };
 
         body.Children.Add(BuildHeaderRow());
@@ -277,22 +302,22 @@ internal sealed partial class SetupWindow
 
     private FrameworkElement BuildHeaderRow()
     {
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, 13) };
+        var grid = new Grid { Margin = new Thickness(0, 0, 0, 11) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var leftStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         _headingText = new TextBlock
         {
-            FontSize = 23.5,
+            FontSize = 23,
             FontWeight = FontWeights.Bold,
             Foreground = BrushHex("#0F172A"),
         };
         _subtitleText = new TextBlock
         {
-            FontSize = 12.8,
+            FontSize = 12.6,
             Foreground = BrushHex("#64748B"),
-            Margin = new Thickness(0, 4, 0, 0),
+            Margin = new Thickness(0, 3, 0, 0),
             TextWrapping = TextWrapping.Wrap,
         };
         leftStack.Children.Add(_headingText);
@@ -414,8 +439,8 @@ internal sealed partial class SetupWindow
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9.5),
             Padding = new Thickness(4),
-            Height = 41,
-            Margin = new Thickness(0, 0, 0, 13),
+            Height = 40,
+            Margin = new Thickness(0, 0, 0, 11),
         };
 
         var grid = new Grid();
@@ -429,7 +454,12 @@ internal sealed partial class SetupWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _lanModeIconHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0), Focusable = false };
+        _lanModeIconHost = new ContentControl
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+            Focusable = false,
+        };
         _lanModeTabText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         lanInner.Children.Add(_lanModeIconHost);
         lanInner.Children.Add(_lanModeTabText);
@@ -443,7 +473,7 @@ internal sealed partial class SetupWindow
         _lanModeTabBorder.MouseLeftButtonUp += (_, _) =>
         {
             if (_lanModeTabBorder.IsEnabled)
-                SetMode(lanDirect: true);
+                SetMode(lanDirect: true, explicitUserSelection: true);
         };
         AutomationProperties.SetName(_lanModeTabBorder, "LAN Direct Mode");
 
@@ -453,7 +483,12 @@ internal sealed partial class SetupWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _externalModeIconHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0), Focusable = false };
+        _externalModeIconHost = new ContentControl
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+            Focusable = false,
+        };
         _externalModeTabText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         extInner.Children.Add(_externalModeIconHost);
         extInner.Children.Add(_externalModeTabText);
@@ -467,7 +502,7 @@ internal sealed partial class SetupWindow
         _externalModeTabBorder.MouseLeftButtonUp += (_, _) =>
         {
             if (_externalModeTabBorder.IsEnabled)
-                SetMode(lanDirect: false);
+                SetMode(lanDirect: false, explicitUserSelection: true);
         };
         AutomationProperties.SetName(_externalModeTabBorder, "External Relay Server Mode");
 
@@ -487,8 +522,8 @@ internal sealed partial class SetupWindow
             BorderBrush = BrushHex("#E2E8F0"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(22, 16, 22, 14),
-            Margin = new Thickness(0, 0, 0, 12),
+            Padding = new Thickness(22, 14, 22, 13),
+            Margin = new Thickness(0, 0, 0, 11),
             Effect = CreateCardShadow(),
         };
 
@@ -497,12 +532,12 @@ internal sealed partial class SetupWindow
         var headerRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 0, 0, 12),
+            Margin = new Thickness(0, 0, 0, 10),
         };
         headerRow.Children.Add(CreateStepBadge("1"));
         _card1TitleText = new TextBlock
         {
-            FontSize = 15.5,
+            FontSize = 15.2,
             FontWeight = FontWeights.Bold,
             Foreground = BrushHex("#0F172A"),
             VerticalAlignment = VerticalAlignment.Center,
@@ -555,12 +590,12 @@ internal sealed partial class SetupWindow
 
         return new Border
         {
-            Background = BrushHex("#F0FDF4"),
-            BorderBrush = BrushHex("#BBF7D0"),
+            Background = BrushHex("#EFF6FF"),
+            BorderBrush = BrushHex("#BFDBFE"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 6, 10, 6),
-            Margin = new Thickness(0, 0, 0, 11),
+            Padding = new Thickness(12, 5.5, 10, 5.5),
+            Margin = new Thickness(0, 0, 0, 10),
             Visibility = Visibility.Collapsed,
             Child = grid,
         };
@@ -570,18 +605,58 @@ internal sealed partial class SetupWindow
     {
         var container = new StackPanel();
 
-        var twoCol = new Grid { Margin = new Thickness(0, 0, 0, 11) };
-        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.12, GridUnitType.Star) });
-        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+        // Amber legacy / port / inactive upgrade notice
+        var amberGrid = new Grid();
+        amberGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        amberGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var amberIcon = new Border
+        {
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1.5, 8, 0),
+            Child = CreateWarningTriangleIcon(BrushHex("#D97706")),
+        };
+        Grid.SetColumn(amberIcon, 0);
+        amberGrid.Children.Add(amberIcon);
+
+        _lanAmberNoticeText = new TextBlock
+        {
+            FontSize = 12.2,
+            FontWeight = FontWeights.Medium,
+            Foreground = BrushHex("#92400E"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(_lanAmberNoticeText, 1);
+        amberGrid.Children.Add(_lanAmberNoticeText);
+
+        _lanAmberNoticeBorder = new Border
+        {
+            Background = BrushHex("#FFFBEB"),
+            BorderBrush = BrushHex("#FCD34D"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 7.5, 12, 7.5),
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed,
+            Child = amberGrid,
+        };
+        AutomationProperties.SetName(_lanAmberNoticeBorder, "LAN Direct upgrade notice");
+        container.Children.Add(_lanAmberNoticeBorder);
+
+        // Two-column LAN IPv4 + Refresh and Port row
+        var twoCol = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.3, GridUnitType.Star) });
+        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
 
         var leftCol = new StackPanel();
         _lanIpLabelText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = 12.3,
             FontWeight = FontWeights.SemiBold,
             Foreground = BrushHex("#1E293B"),
-            Margin = new Thickness(0, 0, 0, 5),
+            Margin = new Thickness(0, 0, 0, 4.5),
         };
         leftCol.Children.Add(_lanIpLabelText);
 
@@ -607,7 +682,7 @@ internal sealed partial class SetupWindow
             Margin = new Thickness(0, 0, 6, 0),
             Focusable = false,
         };
-        _refreshButtonText = new TextBlock { FontSize = 12.8, VerticalAlignment = VerticalAlignment.Center };
+        _refreshButtonText = new TextBlock { FontSize = 12.6, VerticalAlignment = VerticalAlignment.Center };
         refreshContent.Children.Add(_refreshIconHost);
         refreshContent.Children.Add(_refreshButtonText);
 
@@ -629,113 +704,92 @@ internal sealed partial class SetupWindow
         var rightCol = new StackPanel();
         _lanPortLabelText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = 12.3,
             FontWeight = FontWeights.SemiBold,
             Foreground = BrushHex("#1E293B"),
-            Margin = new Thickness(0, 0, 0, 5),
+            Margin = new Thickness(0, 0, 0, 4.5),
         };
         rightCol.Children.Add(_lanPortLabelText);
 
         _lanPortBox = new TextBox
         {
             Style = CreateFluentTextBoxStyle(readOnlyTinted: false),
+            FontFamily = MonoFontFamily,
             Height = 35,
-            Text = "8443",
+            Text = LanDirectInput.DefaultPort.ToString(CultureInfo.InvariantCulture),
             MaxLength = 5,
         };
-        AutomationProperties.SetName(_lanPortBox, "LAN Direct HTTPS port");
+        AutomationProperties.SetName(_lanPortBox, "LAN Direct TCP port");
         rightCol.Children.Add(_lanPortBox);
         Grid.SetColumn(rightCol, 2);
         twoCol.Children.Add(rightCol);
 
         container.Children.Add(twoCol);
 
-        _lanUrlLabelText = new TextBlock
-        {
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = BrushHex("#1E293B"),
-            Margin = new Thickness(0, 0, 0, 5),
-        };
-        container.Children.Add(_lanUrlLabelText);
-
-        var urlRow = new Grid { Margin = new Thickness(0, 0, 0, 11) };
-        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        _lanUrlPreviewBox = new TextBox
-        {
-            Style = CreateFluentTextBoxStyle(readOnlyTinted: true),
-            Height = 35,
-            IsReadOnly = true,
-        };
-        AutomationProperties.SetName(_lanUrlPreviewBox, "LAN Direct Relay Station URL");
-        Grid.SetColumn(_lanUrlPreviewBox, 0);
-        urlRow.Children.Add(_lanUrlPreviewBox);
-
-        var copyContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _copyUrlIconHost = new ContentControl
-        {
-            Content = CreateCopyIcon(BrushHex("#1E293B")),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-            Focusable = false,
-        };
-        _copyUrlButtonText = new TextBlock { FontSize = 12.8, VerticalAlignment = VerticalAlignment.Center };
-        copyContent.Children.Add(_copyUrlIconHost);
-        copyContent.Children.Add(_copyUrlButtonText);
-
-        _copyLanUrlButton = new Button
-        {
-            Style = CreateSecondaryButtonStyle(),
-            Height = 35,
-            MinWidth = 104,
-            Padding = new Thickness(13, 0, 14, 0),
-            Content = copyContent,
-        };
-        AutomationProperties.SetName(_copyLanUrlButton, "Copy LAN Direct URL");
-        Grid.SetColumn(_copyLanUrlButton, 2);
-        urlRow.Children.Add(_copyLanUrlButton);
-
-        container.Children.Add(urlRow);
-
-        _lanInstallSection = new StackPanel();
-
-        var actionRow = new Grid { Margin = new Thickness(0, 1, 0, 9) };
+        // Windows 10 TLS 1.2 compatibility checkbox + Install / Upgrade shield button (or active port badge)
+        var actionRow = new Grid { Margin = new Thickness(0, 1, 0, 0) };
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var advToggleContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _advancedChevronHost = new ContentControl
-        {
-            Content = CreateChevronIcon(BrushHex("#475569"), expanded: false),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-            Focusable = false,
-        };
-        _advancedToggleText = new TextBlock
+        _allowWin10Tls12LabelText = new TextBlock
         {
             FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
-            Foreground = BrushHex("#334155"),
+            Foreground = BrushHex("#1E293B"),
             VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        advToggleContent.Children.Add(_advancedChevronHost);
-        advToggleContent.Children.Add(_advancedToggleText);
-
-        _advancedToggleButton = new Button
+        _allowWin10Tls12CheckBox = new CheckBox
         {
-            Style = CreateGhostButtonStyle(),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Style = CreateFluentCheckBoxStyle(),
             VerticalAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(4, 5, 8, 5),
-            Content = advToggleContent,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Content = _allowWin10Tls12LabelText,
         };
-        _advancedToggleButton.Click += (_, _) => SetAdvancedExpanded(!_advancedExpanded);
-        Grid.SetColumn(_advancedToggleButton, 0);
-        actionRow.Children.Add(_advancedToggleButton);
+        AutomationProperties.SetName(_allowWin10Tls12CheckBox, "Allow Windows 10 and Server 2019 TLS 1.2 compatibility");
+        Grid.SetColumn(_allowWin10Tls12CheckBox, 0);
+        actionRow.Children.Add(_allowWin10Tls12CheckBox);
+
+        var rightActionHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var activePillInner = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _activeDirectPortPillDot = new Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            Fill = BrushHex("#10B981"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+        _activeDirectPortPillText = new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushHex("#047857"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        activePillInner.Children.Add(_activeDirectPortPillDot);
+        activePillInner.Children.Add(_activeDirectPortPillText);
+        _activeDirectPortPillBorder = new Border
+        {
+            Background = BrushHex("#ECFDF5"),
+            BorderBrush = BrushHex("#A7F3D0"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(11, 4, 11, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = activePillInner,
+        };
+        rightActionHost.Children.Add(_activeDirectPortPillBorder);
 
         var installContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _installShieldIconHost = new ContentControl
@@ -745,7 +799,7 @@ internal sealed partial class SetupWindow
             Margin = new Thickness(0, 0, 7, 0),
             Focusable = false,
         };
-        _installLanDirectButtonText = new TextBlock { FontSize = 12.8, VerticalAlignment = VerticalAlignment.Center };
+        _installLanDirectButtonText = new TextBlock { FontSize = 12.6, VerticalAlignment = VerticalAlignment.Center };
         installContent.Children.Add(_installShieldIconHost);
         installContent.Children.Add(_installLanDirectButtonText);
 
@@ -753,48 +807,23 @@ internal sealed partial class SetupWindow
         {
             Style = CreateCobaltOutlineButtonStyle(),
             Height = 35,
-            Padding = new Thickness(15, 0, 16, 0),
+            Padding = new Thickness(14, 0, 15, 0),
             Content = installContent,
         };
-        AutomationProperties.SetName(_installLanDirectButton, "Install service and authorize LAN Direct firewall port");
-        Grid.SetColumn(_installLanDirectButton, 2);
-        actionRow.Children.Add(_installLanDirectButton);
+        AutomationProperties.SetName(_installLanDirectButton, "Install or upgrade LAN Direct service and authorize firewall port");
+        rightActionHost.Children.Add(_installLanDirectButton);
 
-        _lanInstallSection.Children.Add(actionRow);
+        Grid.SetColumn(rightActionHost, 2);
+        actionRow.Children.Add(rightActionHost);
+        container.Children.Add(actionRow);
 
-        _advancedSpkiContainer = new Grid
-        {
-            Margin = new Thickness(0, 0, 0, 9),
-            Visibility = Visibility.Collapsed,
-        };
-        _lanControllerSpkiBox = new TextBox
-        {
-            Style = CreateFluentTextBoxStyle(readOnlyTinted: false),
-            Height = 33,
-            MaxLength = 2048,
-            FontFamily = MonoFontFamily,
-            FontSize = 12.5,
-        };
-        AutomationProperties.SetName(_lanControllerSpkiBox, "Optional Mac Controller Public Key SPKI Base64");
-        _lanControllerSpkiWatermark = new TextBlock
-        {
-            FontSize = 12.2,
-            Foreground = BrushHex("#94A3B8"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 12, 0),
-            IsHitTestVisible = false,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        _advancedSpkiContainer.Children.Add(_lanControllerSpkiBox);
-        _advancedSpkiContainer.Children.Add(_lanControllerSpkiWatermark);
-        _lanInstallSection.Children.Add(_advancedSpkiContainer);
-
-        var fwRow = new StackPanel
+        _lanFirewallCaptionRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 8, 0, 0),
         };
-        fwRow.Children.Add(new Border
+        _lanFirewallCaptionRow.Children.Add(new Border
         {
             Margin = new Thickness(2, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -802,15 +831,14 @@ internal sealed partial class SetupWindow
         });
         _lanFirewallCaptionText = new TextBlock
         {
-            FontSize = 11.6,
+            FontSize = 11.5,
             Foreground = BrushHex("#64748B"),
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
-        fwRow.Children.Add(_lanFirewallCaptionText);
-        _lanInstallSection.Children.Add(fwRow);
+        _lanFirewallCaptionRow.Children.Add(_lanFirewallCaptionText);
+        container.Children.Add(_lanFirewallCaptionRow);
 
-        container.Children.Add(_lanInstallSection);
         return container;
     }
 
@@ -820,14 +848,14 @@ internal sealed partial class SetupWindow
 
         _externalUrlLabelText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = 12.3,
             FontWeight = FontWeights.SemiBold,
             Foreground = BrushHex("#1E293B"),
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 0, 0, 5),
         };
         container.Children.Add(_externalUrlLabelText);
 
-        var row = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -856,7 +884,7 @@ internal sealed partial class SetupWindow
         Grid.SetColumn(relayInputGrid, 0);
         row.Children.Add(relayInputGrid);
 
-        _installExternalButtonText = new TextBlock { FontSize = 12.8, VerticalAlignment = VerticalAlignment.Center };
+        _installExternalButtonText = new TextBlock { FontSize = 12.6, VerticalAlignment = VerticalAlignment.Center };
         _installExternalButton = new Button
         {
             Style = CreateCobaltOutlineButtonStyle(),
@@ -864,7 +892,7 @@ internal sealed partial class SetupWindow
             Padding = new Thickness(16, 0, 16, 0),
             Content = _installExternalButtonText,
         };
-        AutomationProperties.SetName(_installExternalButton, "Install service without pairing");
+        AutomationProperties.SetName(_installExternalButton, "Install or reconfigure External Relay background service");
         Grid.SetColumn(_installExternalButton, 2);
         row.Children.Add(_installExternalButton);
 
@@ -872,7 +900,7 @@ internal sealed partial class SetupWindow
 
         _externalSkipHintText = new TextBlock
         {
-            FontSize = 12.2,
+            FontSize = 12.1,
             Foreground = BrushHex("#64748B"),
             TextWrapping = TextWrapping.Wrap,
         };
@@ -889,34 +917,368 @@ internal sealed partial class SetupWindow
             BorderBrush = BrushHex("#E2E8F0"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(22, 15, 22, 16),
+            Padding = new Thickness(22, 14, 22, 14),
             Effect = CreateCardShadow(),
         };
 
         var stack = new StackPanel();
 
-        var headerRow = new StackPanel
+        var headerGrid = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var headerLeft = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 0, 0, 10),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        headerRow.Children.Add(CreateStepBadge("2"));
+        headerLeft.Children.Add(CreateStepBadge("2"));
         _card2TitleText = new TextBlock
         {
-            FontSize = 15.5,
+            FontSize = 15.2,
             FontWeight = FontWeights.Bold,
             Foreground = BrushHex("#0F172A"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        headerRow.Children.Add(_card2TitleText);
-        stack.Children.Add(headerRow);
+        headerLeft.Children.Add(_card2TitleText);
+        Grid.SetColumn(headerLeft, 0);
+        headerGrid.Children.Add(headerLeft);
+
+        var expiryInner = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _directExpiryPillDot = new Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+        _directExpiryPillText = new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        expiryInner.Children.Add(_directExpiryPillDot);
+        expiryInner.Children.Add(_directExpiryPillText);
+
+        _directExpiryPillBorder = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(11, 3.5, 11, 3.5),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = expiryInner,
+        };
+        AutomationProperties.SetName(_directExpiryPillBorder, "Direct pairing code expiration status");
+        Grid.SetColumn(_directExpiryPillBorder, 2);
+        headerGrid.Children.Add(_directExpiryPillBorder);
+
+        stack.Children.Add(headerGrid);
+
+        _lanCard2Content = BuildLanCard2Body();
+        stack.Children.Add(_lanCard2Content);
+
+        _externalCard2Content = BuildExternalCard2Body();
+        stack.Children.Add(_externalCard2Content);
+
+        card.Child = stack;
+        return card;
+    }
+
+    private StackPanel BuildLanCard2Body()
+    {
+        var stack = new StackPanel();
+
+        _lanCard2SubtitleText = new TextBlock
+        {
+            FontSize = 12.2,
+            Foreground = BrushHex("#64748B"),
+            Margin = new Thickness(0, 0, 0, 10),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        stack.Children.Add(_lanCard2SubtitleText);
+
+        var codeRow = new Grid();
+        codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var codeBoxGrid = new Grid();
+        _directCodeBox = new TextBox
+        {
+            Style = CreateFluentDirectCodeTextBoxStyle(),
+            Height = 36,
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+        };
+        AutomationProperties.SetName(_directCodeBox, "Windows LAN Direct pairing code");
+
+        _directCodeWatermarkText = new TextBlock
+        {
+            FontSize = 12.4,
+            Foreground = BrushHex("#94A3B8"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 12, 0),
+            IsHitTestVisible = false,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        codeBoxGrid.Children.Add(_directCodeBox);
+        codeBoxGrid.Children.Add(_directCodeWatermarkText);
+        Grid.SetColumn(codeBoxGrid, 0);
+        codeRow.Children.Add(codeBoxGrid);
+
+        var copyCodeContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _copyDirectCodeIconHost = new ContentControl
+        {
+            Content = CreateCopyIcon(Brushes.White),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+            Focusable = false,
+        };
+        _copyDirectCodeButtonText = new TextBlock
+        {
+            FontSize = 12.8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        copyCodeContent.Children.Add(_copyDirectCodeIconHost);
+        copyCodeContent.Children.Add(_copyDirectCodeButtonText);
+
+        _copyDirectCodeButton = new Button
+        {
+            Style = CreatePrimaryCtaButtonStyle(),
+            Height = 36,
+            Padding = new Thickness(15, 0, 16, 0),
+            Content = copyCodeContent,
+        };
+        AutomationProperties.SetName(_copyDirectCodeButton, "Copy pairing code to Mac");
+        Grid.SetColumn(_copyDirectCodeButton, 2);
+        codeRow.Children.Add(_copyDirectCodeButton);
+
+        var regenContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _regenerateDirectCodeIconHost = new ContentControl
+        {
+            Content = CreateRefreshIcon(BrushHex("#1E293B")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+            Focusable = false,
+        };
+        _regenerateDirectCodeButtonText = new TextBlock
+        {
+            FontSize = 12.8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        regenContent.Children.Add(_regenerateDirectCodeIconHost);
+        regenContent.Children.Add(_regenerateDirectCodeButtonText);
+
+        _regenerateDirectCodeButton = new Button
+        {
+            Style = CreateSecondaryButtonStyle(),
+            Height = 36,
+            Padding = new Thickness(13, 0, 14, 0),
+            Content = regenContent,
+        };
+        AutomationProperties.SetName(_regenerateDirectCodeButton, "Regenerate Windows pairing code");
+        Grid.SetColumn(_regenerateDirectCodeButton, 4);
+        codeRow.Children.Add(_regenerateDirectCodeButton);
+
+        stack.Children.Add(codeRow);
+
+        _approvalCardBorder = BuildIncomingApprovalCard();
+        stack.Children.Add(_approvalCardBorder);
+
+        return stack;
+    }
+
+    private Border BuildIncomingApprovalCard()
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _approvalBellIconHost = new ContentControl
+        {
+            Content = CreateBellIcon(BrushHex("#D97706")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Focusable = false,
+        };
+        var bellBadge = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(9),
+            Background = BrushHex("#FEF3C7"),
+            BorderBrush = BrushHex("#FDE68A"),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 11, 0),
+            Child = _approvalBellIconHost,
+        };
+        Grid.SetColumn(bellBadge, 0);
+        grid.Children.Add(bellBadge);
+
+        var infoStack = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _approvalHeaderText = new TextBlock
+        {
+            FontSize = 13.2,
+            FontWeight = FontWeights.Bold,
+            Foreground = BrushHex("#0F172A"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        infoStack.Children.Add(_approvalHeaderText);
+
+        var fpRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 3.5, 0, 0),
+        };
+        _approvalFingerprintPrefixText = new TextBlock
+        {
+            FontSize = 11.9,
+            Foreground = BrushHex("#475569"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        fpRow.Children.Add(_approvalFingerprintPrefixText);
+
+        _approvalFingerprintValueText = new TextBlock
+        {
+            FontFamily = MonoFontFamily,
+            FontSize = 11.7,
+            FontWeight = FontWeights.Medium,
+            Foreground = BrushHex("#0F172A"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _approvalFingerprintPillBorder = new Border
+        {
+            Background = BrushHex("#FFFFFF"),
+            BorderBrush = BrushHex("#FCD34D"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 1.5, 7, 1.5),
+            Margin = new Thickness(4, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _approvalFingerprintValueText,
+        };
+        fpRow.Children.Add(_approvalFingerprintPillBorder);
+        infoStack.Children.Add(fpRow);
+
+        Grid.SetColumn(infoStack, 1);
+        grid.Children.Add(infoStack);
+
+        var buttonsStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var approveContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _approveDirectIconHost = new ContentControl
+        {
+            Content = CreateCheckIcon(Brushes.White),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+            Focusable = false,
+        };
+        _approveDirectButtonText = new TextBlock
+        {
+            FontSize = 12.6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        approveContent.Children.Add(_approveDirectIconHost);
+        approveContent.Children.Add(_approveDirectButtonText);
+
+        _approveDirectButton = new Button
+        {
+            Style = CreatePrimaryCtaButtonStyle(),
+            Height = 34,
+            Padding = new Thickness(14, 0, 15, 0),
+            Margin = new Thickness(0, 0, 8, 0),
+            Content = approveContent,
+        };
+        AutomationProperties.SetName(_approveDirectButton, "Approve and bind incoming Mac connection");
+
+        var rejectContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _rejectDirectIconHost = new ContentControl
+        {
+            Content = CreateCrossIcon(BrushHex("#334155")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5.5, 0),
+            Focusable = false,
+        };
+        _rejectDirectButtonText = new TextBlock
+        {
+            FontSize = 12.6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        rejectContent.Children.Add(_rejectDirectIconHost);
+        rejectContent.Children.Add(_rejectDirectButtonText);
+
+        _rejectDirectButton = new Button
+        {
+            Style = CreateSecondaryButtonStyle(),
+            Height = 34,
+            Padding = new Thickness(12, 0, 13, 0),
+            Content = rejectContent,
+        };
+        AutomationProperties.SetName(_rejectDirectButton, "Reject incoming Mac connection");
+
+        buttonsStack.Children.Add(_approveDirectButton);
+        buttonsStack.Children.Add(_rejectDirectButton);
+        Grid.SetColumn(buttonsStack, 3);
+        grid.Children.Add(buttonsStack);
+
+        return new Border
+        {
+            Background = BrushHex("#FFFBEB"),
+            BorderBrush = BrushHex("#FDE68A"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9.5),
+            Padding = new Thickness(13, 10, 13, 10),
+            Margin = new Thickness(0, 11, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = grid,
+        };
+    }
+
+    private StackPanel BuildExternalCard2Body()
+    {
+        var stack = new StackPanel { Visibility = Visibility.Collapsed };
 
         _card2CodeLabelText = new TextBlock
         {
-            FontSize = 12.5,
+            FontSize = 12.3,
             FontWeight = FontWeights.SemiBold,
             Foreground = BrushHex("#1E293B"),
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 2, 0, 6),
         };
         stack.Children.Add(_card2CodeLabelText);
 
@@ -933,7 +1295,7 @@ internal sealed partial class SetupWindow
             PasswordChar = '•',
             VerticalAlignment = VerticalAlignment.Stretch,
         };
-        AutomationProperties.SetName(_codeBox, "One-use connection code");
+        AutomationProperties.SetName(_codeBox, "One-use relay connection code");
 
         _codeWatermarkText = new TextBlock
         {
@@ -973,13 +1335,12 @@ internal sealed partial class SetupWindow
             Padding = new Thickness(16, 0, 16, 0),
             Content = _pasteButtonText,
         };
-        AutomationProperties.SetName(_pasteCodeButton, "Paste connection code");
+        AutomationProperties.SetName(_pasteCodeButton, "Paste relay connection code");
         Grid.SetColumn(_pasteCodeButton, 2);
         inputRow.Children.Add(_pasteCodeButton);
 
         stack.Children.Add(inputRow);
-        card.Child = stack;
-        return card;
+        return stack;
     }
 
     private FrameworkElement BuildFooterBar()
@@ -1002,7 +1363,7 @@ internal sealed partial class SetupWindow
             Background = BrushHex("#EEF2F7"),
             BorderBrush = BrushHex("#DCE3EE"),
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(28, 11, 28, 13),
+            Padding = new Thickness(28, 10, 28, 12),
         };
 
         var grid = new Grid();
@@ -1014,7 +1375,7 @@ internal sealed partial class SetupWindow
         _footerStatusDetailRun = new Run();
         _footerStatusText = new TextBlock
         {
-            FontSize = 12.6,
+            FontSize = 12.5,
             Foreground = BrushHex("#334155"),
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -1038,7 +1399,7 @@ internal sealed partial class SetupWindow
         {
             Style = CreateSecondaryButtonStyle(),
             Height = 36,
-            MinWidth = 88,
+            MinWidth = 92,
             Padding = new Thickness(15, 0, 15, 0),
             Margin = new Thickness(0, 0, 10, 0),
             Content = _revokeButtonText,
@@ -1052,7 +1413,6 @@ internal sealed partial class SetupWindow
             MinWidth = 134,
             Padding = new Thickness(18, 0, 18, 0),
             Margin = new Thickness(0, 0, 10, 0),
-            IsDefault = true,
             Content = _connectButtonText,
         };
 
