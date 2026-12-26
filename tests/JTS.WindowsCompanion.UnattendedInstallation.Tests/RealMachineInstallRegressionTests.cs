@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Threading;
 using JTS.WindowsCompanion.Enrollment;
+using JTS.WindowsCompanion.Pairing;
 using JTS.WindowsCompanion.UnattendedSetup;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
@@ -414,10 +415,52 @@ public sealed class RealMachineInstallRegressionTests
         Assert.Contains("（诊断代码：PROVISION_PROFILE_LOAD_FAILED）", zhFailure.Text);
         Assert.Contains("(Diagnostic code: PROVISION_PROFILE_LOAD_FAILED)", enFailure.Text);
 
-        // Without DiagnosticCode, exact base message is unchanged.
+        // Without DiagnosticCode, exact base message on explicitly mapped codes is unchanged (no redundant suffix).
         var plainFailure = SetupFailure.From(new IOException("INSTALL_FAILED_ROLLED_BACK"), SetupLanguage.Chinese);
         Assert.Null(plainFailure.DiagnosticCode);
         Assert.DoesNotContain("诊断代码", plainFailure.Text);
+
+        var mappedNoDiagEn = SetupFailure.From(new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW"), SetupLanguage.English);
+        var mappedNoDiagZh = SetupFailure.From(new UnattendedInstallationException("INSTALL_EXISTING_STATE_REQUIRES_LOCAL_REVIEW"), SetupLanguage.Chinese);
+        Assert.Null(mappedNoDiagEn.DiagnosticCode);
+        Assert.Null(mappedNoDiagZh.DiagnosticCode);
+        Assert.DoesNotContain("Diagnostic code:", mappedNoDiagEn.Text);
+        Assert.DoesNotContain("诊断代码", mappedNoDiagZh.Text);
+
+        // Pre-journal & in-place upgrade exceptions hitting the fallback arm surface their safe [A-Z0-9_]{1,64} code!
+        foreach (var fallbackError in new Exception[]
+        {
+            new UnattendedInstallationException("INSTALL_ANCESTOR_UNTRUSTED"),
+            new UnattendedInstallationException("INSTALL_EXISTING_DIRECTORY_UNTRUSTED"),
+            new UnattendedInstallationException("INSTALL_DESKTOP_STOPPED_PRESERVE_STATE"),
+            new UnattendedInstallationException("INSTALL_AUTHORITY_START_FAILED_PRESERVE_STATE"),
+            new RelayIdentityStoreException("IDENTITY_ACL_REJECTED"),
+            new RelayIdentityStoreException("IDENTITY_ACCOUNT_REJECTED"),
+        })
+        {
+            var expectedCode = fallbackError is UnattendedInstallationException u ? u.Code : ((RelayIdentityStoreException)fallbackError).Code;
+            var fbEn = SetupFailure.From(fallbackError, SetupLanguage.English);
+            var fbZh = SetupFailure.From(fallbackError, SetupLanguage.Chinese);
+            Assert.False(fbEn.MayRetry);
+            Assert.False(fbZh.MayRetry);
+            Assert.Equal(expectedCode, fbEn.DiagnosticCode);
+            Assert.Equal(expectedCode, fbZh.DiagnosticCode);
+            Assert.Contains($"(Diagnostic code: {expectedCode})", fbEn.Text);
+            Assert.Contains($"（诊断代码：{expectedCode}）", fbZh.Text);
+        }
+
+        // Unsafe / secret fallback codes on typed exceptions must still be suppressed!
+        foreach (var unsafeFallback in new Exception[]
+        {
+            new UnattendedInstallationException(@"C:\Users\admin\secret"),
+            new RelayIdentityStoreException("jtswin://pair/SECRETSEEDTOKEN"),
+        })
+        {
+            Assert.Null(SetupFailure.From(unsafeFallback, SetupLanguage.English).DiagnosticCode);
+            Assert.Null(SetupFailure.From(unsafeFallback, SetupLanguage.Chinese).DiagnosticCode);
+            Assert.DoesNotContain("secret", SetupFailure.From(unsafeFallback, SetupLanguage.English).Text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("SECRETSEEDTOKEN", SetupFailure.From(unsafeFallback, SetupLanguage.Chinese).Text, StringComparison.OrdinalIgnoreCase);
+        }
 
         RunOnStaAsync(async () =>
         {
@@ -512,6 +555,67 @@ public sealed class RealMachineInstallRegressionTests
             Assert.False(repairWindow.IsInstallLanDirectEnabled);
             Assert.Contains("（诊断代码：INSTALL_AUTHORITY_START_FAILED_PRESERVE_STATE）", repairWindow.FooterStatusFullText);
         });
+    }
+
+    [Fact]
+    public void UpgradeProtectedDataPreflight_AcceptsAuthorityFilesForElevatedAdminWhenCurrentUserDiffers()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        VerifyUpgradeProtectedDataPreflightWindows();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void VerifyUpgradeProtectedDataPreflightWindows()
+    {
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        const string distinctAuthoritySid = "S-1-5-21-999999991-888888882-777777773-5150";
+        Assert.NotEqual(distinctAuthoritySid, current.User?.Value);
+
+        var tempRoot = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "jts-upgrade-preflight-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var authorityDir = Directory.CreateDirectory(Path.Combine(tempRoot, "authority")).FullName;
+            var configPath = Path.Combine(authorityDir, "authority.json");
+            var identityPath = Path.Combine(authorityDir, "identity.sealed");
+            File.WriteAllText(configPath, "{}");
+            File.WriteAllBytes(identityPath, [1, 2, 3, 4]);
+
+            // Old Require fails because current.User != distinctAuthoritySid.
+            Assert.Equal(
+                "IDENTITY_ACCOUNT_REJECTED",
+                Assert.Throws<RelayIdentityStoreException>(() =>
+                    WindowsProtectedDataPath.Require(configPath, distinctAuthoritySid)).Code);
+
+            var programDataAcl = new DirectoryInfo(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData))
+                .GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var osAncestorDescriptor = new RawSecurityDescriptor(programDataAcl.GetSecurityDescriptorBinaryForm(), 0);
+            var authorityDirDescriptor = new RawSecurityDescriptor(
+                $"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{distinctAuthoritySid})");
+            var authorityFileDescriptor = new RawSecurityDescriptor(
+                $"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{distinctAuthoritySid})");
+
+            RawSecurityDescriptor ReadUpgradeDescriptor(FileSystemInfo info)
+            {
+                if (string.Equals(info.FullName, authorityDir, StringComparison.OrdinalIgnoreCase))
+                    return authorityDirDescriptor;
+                if (info.FullName.StartsWith(authorityDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return authorityFileDescriptor;
+                return osAncestorDescriptor;
+            }
+
+            Assert.Equal(
+                Path.GetFullPath(configPath),
+                WindowsProtectedDataPath.RequireForInstaller(configPath, distinctAuthoritySid, static _ => true, ReadUpgradeDescriptor));
+            Assert.Equal(
+                Path.GetFullPath(identityPath),
+                WindowsProtectedDataPath.RequireForInstaller(identityPath, distinctAuthoritySid, static _ => true, ReadUpgradeDescriptor));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     [SupportedOSPlatform("windows")]

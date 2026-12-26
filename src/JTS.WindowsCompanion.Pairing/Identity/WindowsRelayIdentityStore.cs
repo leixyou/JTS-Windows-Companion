@@ -34,6 +34,35 @@ internal static class WindowsIdentityAccess
         IdentityAccessPolicy.Account(account, current.User?.Value ?? "");
         // User profile/DPAPI and filesystem ACLs belong to this account, never a supplied password or impersonated caller.
         if (current.ImpersonationLevel != TokenImpersonationLevel.None) throw new RelayIdentityStoreException("IDENTITY_ACCOUNT_REJECTED");
+        return RequireVerifiedPath(path, account, readDescriptor: null);
+    }
+
+    internal static string RequireForInstaller(
+        string path,
+        string account,
+        Func<WindowsIdentity, bool>? isElevatedNonSystemAdmin = null,
+        Func<FileSystemInfo, RawSecurityDescriptor>? readDescriptor = null)
+    {
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        if (current.ImpersonationLevel != TokenImpersonationLevel.None)
+            throw new RelayIdentityStoreException("IDENTITY_ACCOUNT_REJECTED");
+
+        var adminAllowed = isElevatedNonSystemAdmin is not null
+            ? !current.IsSystem && isElevatedNonSystemAdmin(current)
+            : !current.IsSystem && new WindowsPrincipal(current).IsInRole(WindowsBuiltInRole.Administrator);
+        if (!adminAllowed)
+            throw new RelayIdentityStoreException("IDENTITY_ACCOUNT_REJECTED");
+
+        // Validate canonical dedicated S-1-5-21-*-<rid>=1000 authority SID format without requiring current.User == account.
+        IdentityAccessPolicy.Account(account, account);
+        return RequireVerifiedPath(path, account, readDescriptor);
+    }
+
+    private static string RequireVerifiedPath(
+        string path,
+        string account,
+        Func<FileSystemInfo, RawSecurityDescriptor>? readDescriptor)
+    {
         if (path is not { Length: >= 4 and <= 240 } || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\'
             || path[2..].Contains(':') || path.Contains('/') || path.Split('\\').Any(p => p is "." or ".." || p.EndsWith(' ') || p.EndsWith('.')))
             throw new RelayIdentityStoreException("IDENTITY_PATH_REJECTED");
@@ -42,19 +71,33 @@ internal static class WindowsIdentityAccess
         while (!string.IsNullOrEmpty(ancestor))
         {
             var isParent = string.Equals(ancestor, parent, StringComparison.OrdinalIgnoreCase);
-            Verify(new DirectoryInfo(ancestor), account, isParent, isParent);
+            Verify(new DirectoryInfo(ancestor), account, isParent, isParent, readDescriptor);
             ancestor = Path.GetDirectoryName(ancestor);
         }
-        if (Directory.Exists(full)) Verify(new DirectoryInfo(full), account, true, false);
+        if (Directory.Exists(full)) Verify(new DirectoryInfo(full), account, true, false, readDescriptor);
         foreach (var file in new[] { full, full + ".lease" })
-            if (File.Exists(file)) Verify(new FileInfo(file), account, true, false);
+            if (File.Exists(file)) Verify(new FileInfo(file), account, true, false, readDescriptor);
         return full;
     }
-    private static void Verify(FileSystemInfo info, string account, bool privateObject, bool requireProtected)
+
+    private static void Verify(
+        FileSystemInfo info,
+        string account,
+        bool privateObject,
+        bool requireProtected,
+        Func<FileSystemInfo, RawSecurityDescriptor>? readDescriptor)
     {
-        var sections = AccessControlSections.Owner | AccessControlSections.Access;
-        FileSystemSecurity acl = info is DirectoryInfo dir ? dir.GetAccessControl(sections) : ((FileInfo)info).GetAccessControl(sections);
-        var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        RawSecurityDescriptor descriptor;
+        if (readDescriptor is not null)
+        {
+            descriptor = readDescriptor(info);
+        }
+        else
+        {
+            var sections = AccessControlSections.Owner | AccessControlSections.Access;
+            FileSystemSecurity acl = info is DirectoryInfo dir ? dir.GetAccessControl(sections) : ((FileInfo)info).GetAccessControl(sections);
+            descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        }
         IdentityAccessPolicy.Object(ParseSecurityDescriptor(descriptor, privateObject), account, privateObject, requireProtected);
     }
     internal static IdentitySecurityFacts ParseSecurityDescriptor(RawSecurityDescriptor descriptor, bool privateObject)

@@ -1,17 +1,37 @@
+using JTS.WindowsCompanion.Pairing;
 using JTS.WindowsCompanion.UnattendedInstallation;
 
 namespace JTS.WindowsCompanion.UnattendedSetup;
 
 internal sealed record SetupFailure(string Text, bool MayRetry = false, string? DiagnosticCode = null)
 {
-    private static string? ExtractDiagnosticCode(Exception error)
-        => error is UnattendedInstallationException u && InstallSnapshot.IsSafeDiagnosticCode(u.DiagnosticCode)
-            ? u.DiagnosticCode
-            : null;
+    private static string? ExtractDiagnosticCode(Exception error, bool isFallback)
+    {
+        if (error is UnattendedInstallationException u)
+        {
+            if (InstallSnapshot.IsSafeDiagnosticCode(u.DiagnosticCode))
+                return u.DiagnosticCode;
+            if (isFallback && InstallSnapshot.IsSafeDiagnosticCode(u.Code))
+                return u.Code;
+            return null;
+        }
+
+        if (isFallback && error is RelayIdentityStoreException r && InstallSnapshot.IsSafeDiagnosticCode(r.Code))
+            return r.Code;
+
+        return null;
+    }
 
     // Equality against complete fixed codes is intentional. Never display an arbitrary exception.Message or InnerException.
     internal static SetupFailure From(Exception error)
     {
+        var isFallback = false;
+        SetupFailure Fallback()
+        {
+            isFallback = true;
+            return new SetupFailure("Installation could not be completed safely. Do not delete installation records or retry blindly: local review is required. No automatic repair was attempted.");
+        }
+
         var baseFailure = error.Message switch
         {
             "INSTALL_LOCAL_CONSENT_DECLINED" when error is OperationCanceledException =>
@@ -52,10 +72,10 @@ internal sealed record SetupFailure(string Text, bool MayRetry = false, string? 
                 new SetupFailure("Installation failed before activation. This attempt's confirmed-owned accounts and service registrations were removed; diagnostic state was retained. Local review is required before trying again."),
             "INSTALL_PAYLOAD_REJECTED" =>
                 new SetupFailure("The installation payload was rejected. Use the complete, unmodified release bundle. No automatic retry will occur."),
-            _ => new SetupFailure("Installation could not be completed safely. Do not delete installation records or retry blindly: local review is required. No automatic repair was attempted.")
+            _ => Fallback()
         };
 
-        return ExtractDiagnosticCode(error) is { } diag
+        return ExtractDiagnosticCode(error, isFallback) is { } diag
             ? new SetupFailure($"{baseFailure.Text} (Diagnostic code: {diag})", baseFailure.MayRetry, diag)
             : baseFailure;
     }
