@@ -108,7 +108,7 @@ public sealed class IdentityPolicyTests
     [SupportedOSPlatform("windows")]
     private static void VerifyRequireForInstallerWindows()
     {
-        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         const string distinctAuthoritySid = "S-1-5-21-999999991-888888882-777777773-4242";
         Assert.NotEqual(distinctAuthoritySid, current.User?.Value);
 
@@ -137,6 +137,21 @@ public sealed class IdentityPolicyTests
                 => info.FullName.StartsWith(authorityDir, StringComparison.OrdinalIgnoreCase)
                     ? validPrivateDescriptor
                     : osAncestorDescriptor;
+
+            // 0. Public entrypoint exercises real WindowsPrincipal.IsInRole (TokenAccessLevels.Query | TokenAccessLevels.Duplicate)
+            // without throwing SecurityException; when non-elevated, it throws IDENTITY_ACCOUNT_REJECTED.
+            var isCurrentAdmin = !current.IsSystem && new WindowsPrincipal(current).IsInRole(WindowsBuiltInRole.Administrator);
+            if (!isCurrentAdmin)
+            {
+                Assert.Equal("IDENTITY_ACCOUNT_REJECTED", Assert.Throws<RelayIdentityStoreException>(() =>
+                    WindowsProtectedDataPath.RequireForInstaller(configPath, distinctAuthoritySid)).Code);
+            }
+            else
+            {
+                Assert.Equal(
+                    Path.GetFullPath(configPath),
+                    WindowsProtectedDataPath.RequireForInstaller(configPath, distinctAuthoritySid, isElevatedNonSystemAdmin: null, ReadValid));
+            }
 
             // 1. Non-admin caller is rejected even if ACLs are valid.
             Assert.Equal("IDENTITY_ACCOUNT_REJECTED", Assert.Throws<RelayIdentityStoreException>(() =>

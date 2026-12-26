@@ -43,7 +43,8 @@ internal static class WindowsIdentityAccess
         Func<WindowsIdentity, bool>? isElevatedNonSystemAdmin = null,
         Func<FileSystemInfo, RawSecurityDescriptor>? readDescriptor = null)
     {
-        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        // CheckTokenMembership inside WindowsPrincipal.IsInRole duplicates a primary token into an impersonation token.
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         if (current.ImpersonationLevel != TokenImpersonationLevel.None)
             throw new RelayIdentityStoreException("IDENTITY_ACCOUNT_REJECTED");
 
