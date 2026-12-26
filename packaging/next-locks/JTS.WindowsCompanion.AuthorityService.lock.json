@@ -83,6 +83,13 @@
           "JTS.WindowsCompanion.Runtime": "[2.5.0, )"
         }
       },
+      "jts.windowscompanion.lanrelay": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Relay": "[2.5.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.5.0, )"
+        }
+      },
       "jts.windowscompanion.pairing": {
         "type": "Project",
         "dependencies": {

@@ -56,12 +56,36 @@ public sealed class PolicyTests
         Assert.Equal(root, policy.Validate(request).FullPath);
         Directory.Delete(root);
         Assert.Equal("PATH_NOT_FOUND", Assert.Throws<FileSandboxException>(() => policy.Validate(request)).Code);
-        Directory.CreateSymbolicLink(root, outside.Path);
+        CreateDirectoryReparsePoint(root, outside.Path);
         try
         {
             Assert.Equal("REPARSE_POINT_REJECTED", Assert.Throws<FileSandboxException>(() => policy.Validate(request)).Code);
         }
         finally { Directory.Delete(root); }
+    }
+
+    private static void CreateDirectoryReparsePoint(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+        catch (IOException) when (OperatingSystem.IsWindows())
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+            {
+                Arguments = $"/d /s /c \"mklink /J \"{linkPath}\" \"{targetPath}\"\"",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            })!;
+            proc.WaitForExit(10_000);
+            if (proc.ExitCode != 0)
+            {
+                throw new IOException($"mklink /J failed with exit code {proc.ExitCode}.");
+            }
+        }
     }
 
     [Fact]

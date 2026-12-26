@@ -23,7 +23,7 @@ compiled or accepted on Windows** in the current development increment.
 
 The package must publish each managed executable as a self-contained single-file
 managed bundle **with native-library self-extraction disabled**. Required native
-DLLs are separate payload files beside the four executables. The bootstrap does
+DLLs are separate payload files beside the five executables. The bootstrap does
 not set or inherit `DOTNET_BUNDLE_EXTRACT_BASE_DIR` or execute a managed apphost
 from Downloads/a user-writable extraction directory. The publisher must verify
 the actual publish outputs, native dependencies and bundle settings; this native
@@ -39,6 +39,7 @@ Staging uses the OS ProgramData known folder, not inherited environment values:
   JTS.WindowsCompanion.AuthorityService.exe
   JTS.WindowsCompanion.WorkerRunner.exe
   JTS.WindowsCompanion.AuthorityProvisioner.exe
+  JTS.WindowsCompanion.DesktopService.exe
   JTS.WindowsCompanion.release.json
   <native DLLs>
   Temp/
@@ -107,7 +108,7 @@ checked-in `bootstrap.rc` embeds the elevation manifest as resource 1 of type
 Files must have unique case-insensitive portable basenames and unique IDs in
 1..65535. Paths, alternate streams, DOS device names, dot traversal and trailing
 dots are rejected. There are at most 128 files, each 1 byte..1 GiB, at most 2 GiB
-total, with lowercase 64-character SHA-256 values. All four named executables and
+total, with lowercase 64-character SHA-256 values. All five named executables and
 the project release manifest are mandatory. No generated payload is checked into
 this source directory.
 

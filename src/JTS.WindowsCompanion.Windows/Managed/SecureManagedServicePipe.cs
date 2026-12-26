@@ -92,13 +92,28 @@ public static class SecureManagedServicePipe
     [SupportedOSPlatform("windows")]
     private static bool IsExpectedClientWindows(NamedPipeServerStream pipe, string allowedClientSid)
     {
-        string? actualSid = null;
-        pipe.RunAsClient(() =>
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientProcessId) || clientProcessId == 0)
         {
-            using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
-            actualSid = identity.User?.Value;
-        });
-        return string.Equals(actualSid, allowedClientSid, StringComparison.OrdinalIgnoreCase);
+            return false;
+        }
+
+        using var processHandle = OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, clientProcessId);
+        if (processHandle.IsInvalid)
+        {
+            return false;
+        }
+
+        if (!OpenProcessToken(processHandle, TokenAccessLevels.Query, out var tokenHandle))
+        {
+            return false;
+        }
+
+        using (tokenHandle)
+        using (var identity = new WindowsIdentity(tokenHandle.DangerousGetHandle()))
+        {
+            var actualSid = identity.User?.Value;
+            return string.Equals(actualSid, allowedClientSid, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private static void Validate(string pipeName, string sid)
@@ -107,9 +122,9 @@ public static class SecureManagedServicePipe
             || pipeName.Length > 128
             || !pipeName.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_')
             || string.IsNullOrWhiteSpace(sid)
-            || sid.Length > 184
+            || sid.Length is <= 4 or > 184
             || !sid.StartsWith("S-1-", StringComparison.Ordinal)
-            || sid.Any(character => !char.IsAsciiDigit(character) && character != '-'))
+            || sid.Skip(4).Any(character => !char.IsAsciiDigit(character) && character != '-'))
         {
             throw new ArgumentException("The managed service pipe name or client SID is invalid.");
         }
@@ -143,6 +158,19 @@ public static class SecureManagedServicePipe
         uint inputBufferSize,
         uint defaultTimeout,
         ref SecurityAttributes securityAttributes);
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(SafeProcessHandle processHandle, TokenAccessLevels desiredAccess, out SafeAccessTokenHandle tokenHandle);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
