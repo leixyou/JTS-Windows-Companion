@@ -148,13 +148,13 @@ public sealed class DesktopServiceAndLanDirectSetupTests
         var lanOptions = new LanDirectInstallationOptions(
             Enabled: true,
             BindAddress: "0.0.0.0",
-            Port: 8443,
+            Port: 49872,
             AllowPublicInterfaces: false,
             AdmittedControllerSpkis: [spki]);
 
         var snapshot = fixture.Initial with
         {
-            RelayOrigin = "https://192.168.1.50:8443/",
+            RelayOrigin = "https://192.168.1.50:49872/",
             Phase = InstallPhase.StatePrepared,
             Authority = fixture.Account("authority"),
             Worker = fixture.Account("worker"),
@@ -178,7 +178,7 @@ public sealed class DesktopServiceAndLanDirectSetupTests
             lan.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.True(lan.GetProperty("enabled").GetBoolean());
         Assert.Equal("0.0.0.0", lan.GetProperty("bindAddress").GetString());
-        Assert.Equal(8443, lan.GetProperty("port").GetInt32());
+        Assert.Equal(49872, lan.GetProperty("port").GetInt32());
         Assert.False(lan.GetProperty("allowPublicInterfaces").GetBoolean());
         Assert.Equal(new[] { spki }, lan.GetProperty("admittedControllerSpkis").EnumerateArray().Select(e => e.GetString()!).ToArray());
     }
@@ -255,12 +255,12 @@ public sealed class DesktopServiceAndLanDirectSetupTests
         Assert.Equal(SetupEntryMode.LanDirectInstallation, defaultPlan.Mode);
         Assert.True(defaultPlan.IsLanDirect);
         Assert.True(defaultPlan.FirewallAuthorized);
-        Assert.Equal(8443, defaultPlan.LanPort);
+        Assert.Equal(49872, defaultPlan.LanPort);
         Assert.Empty(defaultPlan.AdmittedControllerSpkis!);
 
         var customPlan = SetupEntryArguments.ParsePlan([
             "--lan-direct",
-            "--port", "9443",
+            "--lan-port", "9443",
             "--admit-controller-spki", spki1,
             "--admit-controller-spki", spki2,
             "--authorize-firewall",
@@ -269,15 +269,16 @@ public sealed class DesktopServiceAndLanDirectSetupTests
         Assert.Equal(9443, customPlan.LanPort);
         Assert.Equal([spki1, spki2], customPlan.AdmittedControllerSpkis);
 
-        var stdinPlan = SetupEntryArguments.ParsePlan(["--enroll-code", "--lan-direct", "--port", "8443", "--authorize-firewall"]);
+        var stdinPlan = SetupEntryArguments.ParsePlan(["--enroll-code", "--lan-direct", "--port", "49872", "--authorize-firewall"]);
         Assert.Equal(SetupEntryMode.EnrollStandardInput, stdinPlan.Mode);
         Assert.True(stdinPlan.IsLanDirect);
         Assert.True(stdinPlan.FirewallAuthorized);
+        Assert.Equal(49872, stdinPlan.LanPort);
 
         var delegatedPlan = SetupEntryArguments.ParsePlan([
             "--lan-direct",
             "--authorize-firewall",
-            "--port", "8443",
+            "--port", "49872",
             "--delegated-enrollment", @"C:\JTS\req.json",
             "--sha256", new string('f', 64),
             "--export", @"C:\JTS\out.json",
@@ -331,13 +332,20 @@ public sealed class DesktopServiceAndLanDirectSetupTests
         var selected = LanDirectInput.SelectPreferredPrivateLanIpv4Addresses(candidates);
         Assert.Equal(["192.168.1.88", "172.24.80.1"], selected);
 
-        Assert.True(LanDirectInput.TryFormatLanDisplayUrl("192.168.1.88", "8443", out var displayUrl, out var normalizedOrigin, out var port));
-        Assert.Equal("https://192.168.1.88:8443", displayUrl);
-        Assert.Equal("https://192.168.1.88:8443/", normalizedOrigin);
-        Assert.Equal(8443, port);
+        Assert.Equal(49872, LanDirectInput.DefaultPort);
+        Assert.Equal(8443, LanDirectInput.LegacyPort);
+        Assert.True(LanDirectInput.TryFormatLanDisplayUrl("192.168.1.88", "49872", out var displayUrl, out var normalizedOrigin, out var port));
+        Assert.Equal("direct://192.168.1.88:49872", displayUrl);
+        Assert.Equal("https://192.168.1.88:49872/", normalizedOrigin);
+        Assert.Equal(49872, port);
+
+        Assert.Equal(
+            "a3f9:c812:4b70 … e91d:04c2",
+            LanDirectInput.FormatCompactHexFingerprint("a3f9c8124b70e5d189023456789abcdef0123456789abcdef0123456e91d04c2"));
+        Assert.Equal("—", LanDirectInput.FormatCompactHexFingerprint("   "));
 
         // Public IPv4 must never be accepted as a private LAN Direct URL.
-        Assert.False(LanDirectInput.TryFormatLanDisplayUrl("8.8.8.8", "8443", out _, out _, out _));
+        Assert.False(LanDirectInput.TryFormatLanDisplayUrl("8.8.8.8", "49872", out _, out _, out _));
     }
 
     [Fact]
@@ -349,9 +357,9 @@ public sealed class DesktopServiceAndLanDirectSetupTests
             var authorityExe = Path.Combine(tempRoot, "JTS.WindowsCompanion.AuthorityService.exe");
             File.WriteAllBytes(authorityExe, [0x4D, 0x5A]);
 
-            var prompt = LanDirectInput.BuildFirewallAuthorizationPrompt(8443, authorityExe);
+            var prompt = LanDirectInput.BuildFirewallAuthorizationPrompt(49872, authorityExe);
             Assert.Contains(WindowsLanFirewallManager.DefaultRuleName, prompt);
-            Assert.Contains("TCP 8443", prompt);
+            Assert.Contains("TCP 49872", prompt);
             Assert.Contains("Private only", prompt);
             Assert.Contains("LocalSubnet only", prompt);
             Assert.Contains(authorityExe, prompt);
@@ -363,7 +371,7 @@ public sealed class DesktopServiceAndLanDirectSetupTests
             var declined = Assert.Throws<LanRelayException>(() =>
                 LanDirectInput.AuthorizeAndOpenFirewallPort(
                     authorityExe,
-                    8443,
+                    49872,
                     now,
                     "Declined test",
                     userExplicitlyApproved: false,
@@ -375,7 +383,7 @@ public sealed class DesktopServiceAndLanDirectSetupTests
 
             var applied = LanDirectInput.AuthorizeAndOpenFirewallPort(
                 authorityExe,
-                8443,
+                49872,
                 now,
                 "Interactive Windows administrator approved LAN Direct firewall rule in Setup UI",
                 userExplicitlyApproved: true,
@@ -385,7 +393,7 @@ public sealed class DesktopServiceAndLanDirectSetupTests
 
             Assert.Single(backend.AppliedRules);
             Assert.Equal(WindowsLanFirewallManager.DefaultRuleName, applied.RuleName);
-            Assert.Equal(8443, applied.Port);
+            Assert.Equal(49872, applied.Port);
             Assert.Equal("TCP", applied.Protocol);
             Assert.Equal("Private", applied.Profile);
             Assert.Equal("LocalSubnet", applied.RemoteAddresses);

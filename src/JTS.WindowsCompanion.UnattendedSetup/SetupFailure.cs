@@ -10,7 +10,9 @@ internal sealed record SetupFailure(string Text, bool MayRetry = false)
         "LAN_FIREWALL_AUTHORIZATION_REQUIRED" =>
             new("Explicit user authorization is required before opening the LAN Direct port in Windows Firewall.", MayRetry: true),
         "LAN_FIREWALL_PORT_INVALID" =>
-            new("The LAN Direct TCP port is invalid. Enter a port number between 1024 and 65535 (default: 8443).", MayRetry: true),
+            new("The LAN Direct TCP port is invalid. Enter a port number between 1024 and 65535 (default: 49872).", MayRetry: true),
+        "DIRECT_ENDPOINT_INVALID" =>
+            new("The selected LAN Direct IPv4 address or port is invalid. Select a private LAN IPv4 address and a port between 1024 and 65535 (default: 49872).", MayRetry: true),
         "LAN_FIREWALL_PORT_MISMATCH" or "LAN_ORIGIN_MISMATCH" =>
             new("The connection code's HTTPS port or origin does not match the selected LAN Direct configuration. Generate a code on your Mac using the displayed LAN Direct URL.", MayRetry: true),
         "LAN_CONTROLLER_SPKI_INVALID" =>
@@ -57,7 +59,9 @@ internal sealed record SetupFailure(string Text, bool MayRetry = false)
             "LAN_FIREWALL_AUTHORIZATION_REQUIRED" =>
                 "开启 Windows 防火墙局域网直连端口前，必须获得管理员显式确认授权。",
             "LAN_FIREWALL_PORT_INVALID" =>
-                "局域网直连 TCP 端口无效，请输入 1024 至 65535 之间的端口号（默认 8443）。",
+                "局域网直连 TCP 端口无效，请输入 1024 至 65535 之间的端口号（默认 49872）。",
+            "DIRECT_ENDPOINT_INVALID" =>
+                "所选本机局域网 IPv4 地址或直连端口无效，请选择私有局域网 IPv4 地址并输入 1024 至 65535 之间的端口号（默认 49872）。",
             "LAN_FIREWALL_PORT_MISMATCH" or "LAN_ORIGIN_MISMATCH" =>
                 "连接码中的 HTTPS 端口或局域网地址与当前配置不一致，请使用上方显示的中继站地址在 Mac 端重新生成连接码。",
             "LAN_CONTROLLER_SPKI_INVALID" =>
