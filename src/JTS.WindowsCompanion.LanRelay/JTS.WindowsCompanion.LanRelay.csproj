@@ -8,6 +8,8 @@
   <ItemGroup>
     <ProjectReference Include="../JTS.WindowsCompanion.Relay/JTS.WindowsCompanion.Relay.csproj" />
     <ProjectReference Include="../JTS.WindowsCompanion.Runtime/JTS.WindowsCompanion.Runtime.csproj" />
+    <ProjectReference Include="../JTS.WindowsCompanion.Pairing/JTS.WindowsCompanion.Pairing.csproj" />
+    <ProjectReference Include="../JTS.WindowsCompanion.Control/JTS.WindowsCompanion.Control.csproj" />
     <InternalsVisibleTo Include="JTS.WindowsCompanion.LanRelay.Tests" />
     <InternalsVisibleTo Include="JTS.WindowsCompanion.AuthorityService" />
   </ItemGroup>

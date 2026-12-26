@@ -29,6 +29,7 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
     private bool _waitForRelayAdmission;
     public RelayControlServiceStatus Status => Volatile.Read(ref _status);
     public string? LastSessionError => Volatile.Read(ref _lastSessionError);
+    public CompanionControlHost Host => _host;
 
     /// <remarks>Caller owns relay/identity/store and must keep them alive until this service has drained.</remarks>
     public CompanionRelayControlService(RelayControlClient relay, DurableJobStore store,

@@ -80,6 +80,52 @@ public sealed class RelayEndpointIdentity
         return Sign(transcript);
     }
 
+    /// <summary>Signs an exact, durably committed LAN direct enrollment acknowledgement (`jts-direct-enroll-ack-v1`). Never a general signing oracle.</summary>
+    public byte[] SignDirectEnrollmentAcknowledgement(ReadOnlySpan<byte> transcript)
+    {
+        if (transcript.Length is < 340 or > 512)
+            throw new RelayProtocolException("DIRECT_ENROLL_ACK_TRANSCRIPT_INVALID");
+
+        string text;
+        try { text = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(transcript); }
+        catch (ArgumentException) { throw new RelayProtocolException("DIRECT_ENROLL_ACK_TRANSCRIPT_INVALID"); }
+
+        var f = text.Split('\n');
+        if (f.Length != 11
+            || f[0] != "jts-direct-enroll-ack-v1"
+            || f[1] != "1"
+            || !IsCanonicalNonZeroUuid(f[2])
+            || f[3] != DeviceId
+            || !RelayWire.IsDeviceId(f[4])
+            || f[4] == DeviceId
+            || !IsCanonicalNonZeroUuid(f[5])
+            || !IsCanonicalNonZeroUuid(f[6])
+            || !IsCanonicalNonZeroUuid(f[7])
+            || !IsCanonicalNonZeroUuid(f[8])
+            || new HashSet<string>(StringComparer.Ordinal) { f[5], f[6], f[7], f[8] }.Count != 4
+            || !TryParseCanonicalUnixSeconds(f[9], out var boundAt)
+            || !TryParseCanonicalUnixSeconds(f[10], out var expiresAt)
+            || expiresAt <= boundAt)
+        {
+            throw new RelayProtocolException("DIRECT_ENROLL_ACK_TRANSCRIPT_INVALID");
+        }
+
+        return Sign(transcript);
+    }
+
+    private static bool TryParseCanonicalUnixSeconds(string value, out long seconds)
+    {
+        if (long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out seconds)
+            && seconds is >= 1 and <= 253_402_300_799L
+            && seconds.ToString(System.Globalization.CultureInfo.InvariantCulture) == value)
+        {
+            return true;
+        }
+
+        seconds = 0;
+        return false;
+    }
+
     private static bool IsCanonicalNonZeroUuid(string value)
         => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty && id.ToString("D") == value;
 

@@ -52,6 +52,26 @@
         "resolved": "10.0.12",
         "contentHash": "wO0W8VDMeRJZakRySOmemAnrBZMwEFRlbfBtATxUiLf2I3IhSRnCp1Vt157NWptdE4IJ7eftd5n8q9LtaKHFTQ=="
       },
+      "jts.windowscompanion.control": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Core": "[2.0.0, )",
+          "JTS.WindowsCompanion.Pairing": "[2.0.0, )",
+          "JTS.WindowsCompanion.Relay": "[2.0.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.0.0, )"
+        }
+      },
+      "jts.windowscompanion.core": {
+        "type": "Project"
+      },
+      "jts.windowscompanion.pairing": {
+        "type": "Project",
+        "dependencies": {
+          "JTS.WindowsCompanion.Relay": "[2.0.0, )",
+          "JTS.WindowsCompanion.Runtime": "[2.0.0, )",
+          "Microsoft.Data.Sqlite": "[10.0.12, )"
+        }
+      },
       "jts.windowscompanion.relay": {
         "type": "Project"
       },

@@ -113,4 +113,69 @@ public sealed class RelayDesktopGrantIdentityTests
         var ex = Assert.Throws<RelayProtocolException>(() => identity.SignDesktopGrantAcknowledgement(bytes));
         Assert.Equal("DESKTOP_GRANT_ACK_TRANSCRIPT_INVALID", ex.Code);
     }
+
+    [Fact]
+    public void SignDirectEnrollmentAcknowledgementProducesVerifiableP1363Signature()
+    {
+        using var cert = TransportFixture.Certificate("companion-direct-ack-signer");
+        var identity = new RelayEndpointIdentity(cert);
+        var transcript = Encoding.UTF8.GetBytes(string.Join('\n',
+            "jts-direct-enroll-ack-v1",
+            "1",
+            "11111111-1111-4111-8111-111111111111",
+            identity.DeviceId,
+            new string('c', 64),
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+            "44444444-4444-4444-8444-444444444444",
+            "55555555-5555-4555-8555-555555555555",
+            "1790000000",
+            "2105360000"));
+
+        var signature = identity.SignDirectEnrollmentAcknowledgement(transcript);
+        Assert.Equal(64, signature.Length);
+
+        using var pub = cert.GetECDsaPublicKey()!;
+        Assert.True(pub.VerifyData(
+            transcript,
+            signature,
+            HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    }
+
+    [Theory]
+    [InlineData("wrong-domain")]
+    [InlineData("wrong-version")]
+    [InlineData("trailing-lf")]
+    [InlineData("zero-invitation")]
+    [InlineData("wrong-companion")]
+    [InlineData("same-devices")]
+    [InlineData("duplicate-grant-ids")]
+    [InlineData("leading-zero-time")]
+    [InlineData("expires-not-after-bound")]
+    public void SignDirectEnrollmentAcknowledgementEnforcesExact11LineDomainAndFieldBounds(string mutation)
+    {
+        using var cert = TransportFixture.Certificate("companion-direct-ack-bounds");
+        var identity = new RelayEndpointIdentity(cert);
+
+        var lines = new[]
+        {
+            mutation == "wrong-domain" ? "jts-direct-enroll-v1" : "jts-direct-enroll-ack-v1",
+            mutation == "wrong-version" ? "2" : "1",
+            mutation == "zero-invitation" ? "00000000-0000-0000-0000-000000000000" : "11111111-1111-4111-8111-111111111111",
+            mutation == "wrong-companion" ? new string('e', 64) : identity.DeviceId,
+            mutation == "same-devices" ? identity.DeviceId : new string('c', 64),
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+            "44444444-4444-4444-8444-444444444444",
+            mutation == "duplicate-grant-ids" ? "44444444-4444-4444-8444-444444444444" : "55555555-5555-4555-8555-555555555555",
+            mutation == "leading-zero-time" ? "01790000000" : "1790000000",
+            mutation == "expires-not-after-bound" ? "1790000000" : "2105360000",
+        };
+        var text = string.Join('\n', lines) + (mutation == "trailing-lf" ? "\n" : "");
+        var bytes = Encoding.UTF8.GetBytes(text);
+
+        var ex = Assert.Throws<RelayProtocolException>(() => identity.SignDirectEnrollmentAcknowledgement(bytes));
+        Assert.Equal("DIRECT_ENROLL_ACK_TRANSCRIPT_INVALID", ex.Code);
+    }
 }

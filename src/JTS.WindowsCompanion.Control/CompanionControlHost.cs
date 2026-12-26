@@ -60,6 +60,13 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
             token => RelaySecureStream.AuthenticateAsync(carrier, identity, peer, binding, false, token),
             carrier.Dispose, cancellationToken);
 
+    /// <summary>Accepts one direct LAN control stream over domain-separated pinned mutual TLS (`ALPN = jts-direct-v1`).</summary>
+    public Task ServeDirectAsync(Stream carrier, RelayEndpointIdentity identity, RelayPeerTrust peer,
+        RelayBinding binding, CancellationToken cancellationToken = default)
+        => ServeConnectionAsync(binding,
+            token => RelaySecureStream.AuthenticateAsync(carrier, identity, peer, binding, false, token, RelaySecureStream.DirectApplicationProtocol),
+            carrier.Dispose, cancellationToken);
+
     /// <summary>Accepts one outbound relay offer; inner pinned TLS is still mandatory before control dispatch.</summary>
     public Task ServeRelayAsync(RelayControlClient relay, RelayChannelOffer offer, RelayPeerTrust peer,
         CancellationToken cancellationToken = default)

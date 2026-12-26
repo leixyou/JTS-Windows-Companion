@@ -24,7 +24,7 @@ public sealed record LanFirewallPortStatus(
     bool IsCompliant);
 
 /// <summary>
-/// Explicit, time-bounded user consent proof required before Windows Firewall port 8443 can be opened.
+/// Explicit, time-bounded user consent proof required before Windows Firewall port 49872 can be opened.
 /// </summary>
 public sealed class LanFirewallAuthorization
 {
@@ -85,7 +85,7 @@ public interface ILanFirewallBackend
 public sealed class WindowsLanFirewallManager
 {
     public const string DefaultRuleName = "JTS Companion 2.5 LAN Direct (TCP-In)";
-    public const int DefaultPort = 8443;
+    public const int DefaultPort = DirectCompanionLimits.DefaultPort;
     public const string ExpectedExecutableName = "JTS.WindowsCompanion.AuthorityService.exe";
     public const string ShortExecutableName = "AuthorityService.exe";
 

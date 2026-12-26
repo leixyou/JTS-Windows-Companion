@@ -10,14 +10,17 @@ namespace JTS.WindowsCompanion.Relay;
 /// <summary>Returns a business stream only after mutual pinned TLS and exact encrypted lane binding.</summary>
 public static class RelaySecureStream
 {
-    private static readonly SslApplicationProtocol ApplicationProtocol = new("jts-relay-v1");
+    public const string RelayApplicationProtocol = "jts-relay-v1";
+    public const string DirectApplicationProtocol = "jts-direct-v1";
 
     public static async Task<SslStream> AuthenticateAsync(Stream carrier, RelayEndpointIdentity identity,
-        RelayPeerTrust pairedPeer, RelayBinding binding, bool controller, CancellationToken cancellationToken = default)
+        RelayPeerTrust pairedPeer, RelayBinding binding, bool controller, CancellationToken cancellationToken = default,
+        string applicationProtocol = RelayApplicationProtocol)
     {
         ArgumentNullException.ThrowIfNull(carrier);
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(pairedPeer);
+        var expectedAlpn = ParseApplicationProtocol(applicationProtocol);
         binding.Validate();
         var policy = pairedPeer.TlsPolicy;
         var localDevice = controller ? binding.ControllerDeviceId : binding.CompanionDeviceId;
@@ -40,7 +43,7 @@ public static class RelaySecureStream
                     ClientCertificates = new X509CertificateCollection { identity.Certificate },
                     LocalCertificateSelectionCallback = (_, _, _, _, _) => identity.Certificate,
                     EnabledSslProtocols = protocols,
-                    ApplicationProtocols = [ApplicationProtocol],
+                    ApplicationProtocols = [expectedAlpn],
                     AllowRenegotiation = false,
                     AllowTlsResume = false,
                     EncryptionPolicy = EncryptionPolicy.RequireEncryption,
@@ -54,7 +57,7 @@ public static class RelaySecureStream
                     ServerCertificate = identity.Certificate,
                     ClientCertificateRequired = true,
                     EnabledSslProtocols = protocols,
-                    ApplicationProtocols = [ApplicationProtocol],
+                    ApplicationProtocols = [expectedAlpn],
                     AllowRenegotiation = false,
                     AllowTlsResume = false,
                     EncryptionPolicy = EncryptionPolicy.RequireEncryption,
@@ -62,7 +65,7 @@ public static class RelaySecureStream
                 }, deadline.Token).ConfigureAwait(false);
             }
             if (!tls.IsEncrypted || !tls.IsMutuallyAuthenticated
-                || tls.NegotiatedApplicationProtocol != ApplicationProtocol
+                || tls.NegotiatedApplicationProtocol != expectedAlpn
                 || !AcceptNegotiatedCipher(policy, tls.SslProtocol, tls.NegotiatedCipherSuite))
                 throw new RelayProtocolException("RELAY_TLS_POLICY_REJECTED");
             await ExchangeBindingAsync(tls, binding, deadline.Token).ConfigureAwait(false);
@@ -75,7 +78,18 @@ public static class RelaySecureStream
         }
     }
 
-    internal static bool AcceptNegotiatedCipher(RelayTlsPolicy policy, SslProtocols protocol, TlsCipherSuite suite) => policy switch
+    private static SslApplicationProtocol ParseApplicationProtocol(string applicationProtocol)
+    {
+        ArgumentNullException.ThrowIfNull(applicationProtocol);
+        if (applicationProtocol.Length is < 1 or > 255
+            || applicationProtocol.Any(static c => c is < (char)0x21 or > (char)0x7E))
+        {
+            throw new ArgumentException("A non-empty printable ASCII ALPN protocol identifier is required.", nameof(applicationProtocol));
+        }
+        return new SslApplicationProtocol(applicationProtocol);
+    }
+
+    public static bool AcceptNegotiatedCipher(RelayTlsPolicy policy, SslProtocols protocol, TlsCipherSuite suite) => policy switch
     {
         RelayTlsPolicy.Tls13 => protocol == SslProtocols.Tls13 && suite is
             TlsCipherSuite.TLS_AES_128_GCM_SHA256 or TlsCipherSuite.TLS_AES_256_GCM_SHA384 or TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256,

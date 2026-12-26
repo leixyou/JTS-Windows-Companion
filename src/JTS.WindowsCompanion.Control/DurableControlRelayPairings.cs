@@ -16,4 +16,6 @@ public sealed class DurableControlRelayPairings(DurableRelayPairingStore store) 
     }
     public ValueTask RevokeAsync(string controllerDeviceId, Guid pairingId, CancellationToken cancellationToken)
         => _store.RevokeAsync(controllerDeviceId, pairingId, cancellationToken);
+    public IDurableControlGrantProvider BindGrants(IControlGrantProvider grants, TimeProvider? clock = null)
+        => new PairingBoundControlGrants(grants ?? throw new ArgumentNullException(nameof(grants)), this, clock ?? TimeProvider.System);
 }

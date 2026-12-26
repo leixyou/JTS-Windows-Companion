@@ -23,6 +23,7 @@ public sealed record DesktopGrantProof(
     string ControllerSpkiBase64,
     string SignatureBase64)
 {
+    public const string DirectLocalOrigin = "direct://local";
     public const long MaximumLifetimeSeconds = 366L * 86400L;
     public const long MaximumIssueSkewSeconds = 120L;
 
@@ -277,22 +278,29 @@ public interface IDesktopAuthorizationHandler
 
 public sealed class DesktopAuthorizationHandler : IDesktopAuthorizationHandler
 {
-    private readonly string _expectedRelayOrigin;
+    public const string DirectLocalOrigin = DesktopGrantProof.DirectLocalOrigin;
+
+    private readonly string? _expectedRelayOrigin;
     private readonly RelayEndpointIdentity _identity;
     private readonly DurableRelayPairingStore _pairings;
     private readonly IControlGrantProvider _controlGrants;
     private readonly DurableDesktopGrantStore _desktopGrants;
     private readonly TimeProvider _clock;
     private readonly bool _allowLoopbackDevelopmentHttp;
+    private readonly bool _allowDirectLocalOrigin;
+
+    public string? ExpectedRelayOrigin => _expectedRelayOrigin;
+    public bool AllowDirectLocalOrigin => _allowDirectLocalOrigin;
 
     public DesktopAuthorizationHandler(
-        string relayOrigin,
+        string? relayOrigin,
         RelayEndpointIdentity identity,
         DurableRelayPairingStore pairings,
         IControlGrantProvider controlGrants,
         DurableDesktopGrantStore desktopGrants,
         TimeProvider? clock = null,
-        bool allowLoopbackDevelopmentHttp = false)
+        bool allowLoopbackDevelopmentHttp = false,
+        bool allowDirectLocalOrigin = false)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(pairings);
@@ -301,13 +309,28 @@ public sealed class DesktopAuthorizationHandler : IDesktopAuthorizationHandler
         if (!string.Equals(pairings.LocalDeviceId, identity.DeviceId, StringComparison.Ordinal))
             throw new ControlProtocolException("CONTROL_PAIRING_LOCAL_IDENTITY_MISMATCH");
 
-        _expectedRelayOrigin = DesktopGrantWire.NormalizeConfiguredOrigin(relayOrigin, allowLoopbackDevelopmentHttp);
+        if (relayOrigin is null)
+        {
+            if (!allowDirectLocalOrigin)
+                throw new ControlProtocolException("DESKTOP_GRANT_ORIGIN_INVALID");
+            _expectedRelayOrigin = null;
+        }
+        else if (allowDirectLocalOrigin && string.Equals(relayOrigin, DirectLocalOrigin, StringComparison.Ordinal))
+        {
+            _expectedRelayOrigin = null;
+        }
+        else
+        {
+            _expectedRelayOrigin = DesktopGrantWire.NormalizeConfiguredOrigin(relayOrigin, allowLoopbackDevelopmentHttp);
+        }
+
         _identity = identity;
         _pairings = pairings;
         _controlGrants = controlGrants;
         _desktopGrants = desktopGrants;
         _clock = clock ?? TimeProvider.System;
         _allowLoopbackDevelopmentHttp = allowLoopbackDevelopmentHttp;
+        _allowDirectLocalOrigin = allowDirectLocalOrigin;
     }
 
     public async Task<DesktopGrantAcknowledgement> AuthorizeAsync(
@@ -369,10 +392,12 @@ public sealed class DesktopAuthorizationHandler : IDesktopAuthorizationHandler
 
     private void RequireLocalBindings(DesktopGrantProof proof, string authenticatedOwner, Guid requestControlGrantId)
     {
+        var originAllowed = (_expectedRelayOrigin is not null && string.Equals(proof.RelayOrigin, _expectedRelayOrigin, StringComparison.Ordinal))
+            || (_allowDirectLocalOrigin && string.Equals(proof.RelayOrigin, DirectLocalOrigin, StringComparison.Ordinal));
         if (!string.Equals(proof.ControllerDeviceId, authenticatedOwner, StringComparison.Ordinal)
             || proof.ControlGrantId != requestControlGrantId
             || !string.Equals(proof.CompanionDeviceId, _identity.DeviceId, StringComparison.Ordinal)
-            || !string.Equals(proof.RelayOrigin, _expectedRelayOrigin, StringComparison.Ordinal))
+            || !originAllowed)
         {
             throw new ControlProtocolException("DESKTOP_GRANT_BINDING_MISMATCH");
         }
@@ -558,6 +583,8 @@ internal static class DesktopGrantWire
     {
         if (string.IsNullOrEmpty(text) || text.Length > 2048 || text.EndsWith('/') || text.Any(char.IsControl))
             throw new ControlProtocolException("DESKTOP_GRANT_INVALID");
+        if (string.Equals(text, DesktopGrantProof.DirectLocalOrigin, StringComparison.Ordinal))
+            return DesktopGrantProof.DirectLocalOrigin;
         return ParseOriginCore(text, allowTrailingSlashInput: false, allowLoopbackDevelopmentHttp, "DESKTOP_GRANT_INVALID");
     }
 
