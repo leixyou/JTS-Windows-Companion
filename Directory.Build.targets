@@ -23,6 +23,8 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(JtsNextPackageBuild)' == 'true' and $([System.String]::Copy('$(TargetFramework)').StartsWith('net10.0'))">
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="10.0.12" />
     <FrameworkReference Update="Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="10.0.12" />
   </ItemGroup>
 </Project>

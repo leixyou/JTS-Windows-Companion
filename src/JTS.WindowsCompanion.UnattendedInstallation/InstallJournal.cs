@@ -21,7 +21,8 @@ internal sealed class InstallJournal
     {
         next.Validate();
         if (next.EnrollmentId != Current.EnrollmentId || next.ReleaseHash != Current.ReleaseHash || next.ReleaseId != Current.ReleaseId
-            || next.RelayOrigin != Current.RelayOrigin || (Current.Authority is not null && next.Authority != Current.Authority)
+            || next.RelayOrigin != Current.RelayOrigin || !Equals(Current.LanDirect, next.LanDirect)
+            || (Current.Authority is not null && next.Authority != Current.Authority)
             || (Current.Worker is not null && next.Worker != Current.Worker) || (Current.DeviceId is not null && next.DeviceId != Current.DeviceId))
             throw new UnattendedInstallationException("INSTALL_JOURNAL_BINDING_MISMATCH");
         if (!Transition(Current.Phase, next.Phase)) throw new UnattendedInstallationException("INSTALL_JOURNAL_TRANSITION_REJECTED");
@@ -36,7 +37,7 @@ internal sealed class InstallJournal
             if (input.Length is < 1 or > 16384) throw new UnattendedInstallationException("INSTALL_JOURNAL_INVALID");
             var bytes = new byte[(int)input.Length]; input.ReadExactly(bytes);
             _ = new System.Text.UTF8Encoding(false, true).GetString(bytes);
-            using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 4 });
+            using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
             RejectDuplicates(document.RootElement);
             var snapshot = JsonSerializer.Deserialize<InstallSnapshot>(bytes, Json) ?? throw new JsonException(); snapshot.Validate(); return snapshot;
         }
@@ -72,6 +73,11 @@ internal sealed class InstallJournal
     }
     private static void RejectDuplicates(JsonElement value)
     {
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray()) RejectDuplicates(item);
+            return;
+        }
         if (value.ValueKind != JsonValueKind.Object) return;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())

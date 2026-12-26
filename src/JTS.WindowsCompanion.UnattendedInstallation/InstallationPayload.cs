@@ -4,7 +4,13 @@ namespace JTS.WindowsCompanion.UnattendedInstallation;
 
 internal sealed class InstallationPayload : IDisposable
 {
-    internal static readonly string[] Names = ["JTS.WindowsCompanion.AuthorityService.exe", "JTS.WindowsCompanion.WorkerRunner.exe", "JTS.WindowsCompanion.AuthorityProvisioner.exe"];
+    internal static readonly string[] Names =
+    [
+        "JTS.WindowsCompanion.AuthorityService.exe",
+        "JTS.WindowsCompanion.WorkerRunner.exe",
+        "JTS.WindowsCompanion.AuthorityProvisioner.exe",
+        "JTS.WindowsCompanion.DesktopService.exe",
+    ];
     internal VerifiedReleaseManifest Manifest { get; }
     private readonly List<FileStream> _files = [];
     private readonly byte[] _manifest;

@@ -1,33 +1,37 @@
 # First-install service registrations
 
-`WindowsInstalledServices` only creates the two fixed 2.5 services during an
-explicit elevated first-install transaction. It neither modifies 2.0 services
+`WindowsInstalledServices` creates the three fixed 2.5 services during an
+explicit elevated first-install transaction (`JTSCompanionAuthority25`,
+`JTSCompanionWorker25`, and `JTSCompanionDesktop25`). It neither modifies 2.0 services
 nor adopts pre-existing registrations. It retains the original `CreateService`
 handles immediately, before any subsequent configuration can fail.
 
 `RegisterDisabled(authority, authorityPassword, worker, workerPassword,
 programDirectory, enrollmentId)` validates distinct exact account/enrollment
-bindings and both protected manifest-verified executables. Password pointers are
-used only for SCM calls; this object does not copy, persist or log passwords.
-The caller owns their lifetime. Both services remain disabled and stopped.
+bindings and all three protected manifest-verified executables. Password pointers are
+used only for SCM calls on the dedicated standard accounts (`LocalSystem` uses
+`IntPtr.Zero`); this object does not copy, persist or log passwords.
+The caller owns their lifetime. All three services remain disabled and stopped.
 
-Each is own-process under its separate local account, with an exact quoted image
-path plus `--service`. The enrollment ID and role are written into the service
-description. The service SID is unrestricted (not a built-in service user), only
-`SeChangeNotifyPrivilege` is requested, and there are no recovery actions,
-triggers, delayed starts or protected-process launch. SCM ACLs are protected,
-administrator-owned and grant SYSTEM/Administrators service control. Only the
-Worker registration additionally grants its authority account exactly `0x20035`.
+`Authority` and `Worker` run own-process under their separate dedicated local accounts,
+with an unrestricted service SID and `SeChangeNotifyPrivilege` only. `Desktop`
+(`JTSCompanionDesktop25`, display name `JTS Companion 2.5 Desktop Broker`) runs as
+`LocalSystem` (`S-1-5-18`) without token privilege reduction so it can supervise
+per-session capture/injection hosts and `WTSQueryUserToken` interactive user agents.
+SCM ACLs are protected, administrator-owned and grant SYSTEM/Administrators service
+control. `Worker` grants its authority account `0x20035`; `Desktop` grants its authority
+account only `SERVICE_QUERY_STATUS | SERVICE_START` (`0x14`, never `SERVICE_STOP`).
 The implementation re-reads configuration, description, account SID, optional
 settings and ACL after registration; settings are not considered correct merely
 because write APIs succeeded.
 
 Before `ActivateAsync(token)`, the caller must have completed publication and
 durably journaled activation intent. The method irreversibly records an activation
-attempt before enabling either service, changes Worker to demand-start and
-Authority to automatic-start, then starts **only Authority**. The synchronous SCM
-start RPC is observed to completion, followed by a 35-second bounded observation
-for local SCM Running. Cancellation or any ambiguous/failing start preserves the
+attempt before enabling any service, changes Worker to demand-start and both
+Desktop and Authority to automatic-start, starts **`JTSCompanionDesktop25` first**
+(so its protected broker pipe is ready), then starts **`JTSCompanionAuthority25`**,
+and observes both to local SCM `RUNNING (4)` with non-zero PIDs within 35 seconds each.
+Cancellation or any ambiguous/failing start preserves the
 installation; this method never attempts destructive cleanup or claims remote
 online/pairing/business acceptance.
 

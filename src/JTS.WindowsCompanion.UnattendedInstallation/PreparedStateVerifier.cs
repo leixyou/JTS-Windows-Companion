@@ -8,7 +8,7 @@ internal sealed record PreparedAuthorityState(string DeviceId, string ReceiptSha
 
 internal static class PreparedStateVerifier
 {
-    private static readonly string[] Files = ["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "jobs.sqlite"];
+    internal static readonly string[] Files = ["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "desktop-grants.sqlite", "jobs.sqlite"];
     internal static PreparedAuthorityState Verify(string directory, InstallSnapshot expected, DateTimeOffset started, DateTimeOffset now)
     {
         try

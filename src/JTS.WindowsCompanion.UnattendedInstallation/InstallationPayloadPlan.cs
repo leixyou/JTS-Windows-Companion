@@ -7,7 +7,7 @@ internal static class InstallationPayloadPlan
     internal static string[] SelectFiles(int schema, IReadOnlyList<string> names)
     {
         var inventory = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
-        if (schema != 2 || names.Count is < 5 or > 128 || inventory.Count != names.Count
+        if (schema != 2 || names.Count is < 6 or > 128 || inventory.Count != names.Count
             || InstallationPayload.Names.Any(name => !inventory.Contains(name))
             || !inventory.Contains(SetupName) || !inventory.Contains("e_sqlite3.dll")) Reject();
         foreach (var name in names)

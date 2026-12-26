@@ -11,12 +11,12 @@ internal sealed class InstallationFixture : IDisposable, IInstallationActions
     internal string FailureCode { get; set; } = "FIXTURE_FAILURE";
     internal bool RollbackConfirmed { get; set; } = true;
     internal Action<string>? OnCall { get; set; }
-    internal InstallationFixture()
+    internal InstallationFixture(LanDirectInstallationOptions? lanDirect = null, string relayOrigin = "https://relay.example.invalid/")
     {
         var temp = Path.GetTempPath();
         if (OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal)) temp = "/private" + temp;
         Root = Directory.CreateDirectory(Path.Combine(temp, "jts-install-test-" + Guid.NewGuid().ToString("N"))).FullName;
-        Initial = new(1, Guid.NewGuid(), "https://relay.example.invalid/", "2.5.0-test", new string('a', 64), InstallPhase.Prepared);
+        Initial = new(1, Guid.NewGuid(), relayOrigin, "2.5.0-test", new string('a', 64), InstallPhase.Prepared, LanDirect: lanDirect);
         Journal = new(JournalPath, Initial);
     }
     internal FirstInstallation Create() => new(Journal, this);
