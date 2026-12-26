@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -274,20 +275,36 @@ internal static class LanDirectInput
     }
 
     internal static string BuildFirewallAuthorizationPrompt(int port, string authorityExecutablePath)
+        => BuildFirewallAuthorizationPrompt(port, authorityExecutablePath, SetupLanguage.English);
+
+    internal static string BuildFirewallAuthorizationPrompt(int port, string authorityExecutablePath, SetupLanguage language)
     {
         ValidatePort(port);
         var fullProgramPath = ValidateAuthorityProgramPath(
             authorityExecutablePath,
             requireExistingFile: false);
+        var portText = port.ToString(CultureInfo.InvariantCulture);
+
+        if (language == SetupLanguage.Chinese)
+        {
+            return "局域网无 RDP 直连模式需要在 Windows Defender 防火墙中创建一条入站放行规则，以便同一局域网内的 Mac 无需启用 RDP 即可安全连接此电脑。\r\n\r\n"
+                + $"规则名称 (Rule Name): {WindowsLanFirewallManager.DefaultRuleName}\r\n"
+                + "方向与操作 (Direction & Action): 入站允许 (Inbound Allow)\r\n"
+                + $"协议与本地端口 (Protocol & Port): TCP {portText}\r\n"
+                + "网络配置文件 (Profile): 仅限专用网络 (Private only — 公用与域网络保持阻断)\r\n"
+                + "远端地址范围 (Remote Addresses): 仅限本地子网 (LocalSubnet only)\r\n"
+                + $"绑定程序路径 (Program Path): {fullProgramPath}\r\n\r\n"
+                + $"是否显式确认授权创建此入站防火墙规则并放行 TCP {portText} 端口？（默认选择：否）";
+        }
 
         return "LAN Direct Mode requires opening an inbound Windows Defender Firewall rule so your Mac on the local network can reach this computer without RDP.\r\n\r\n"
             + $"Rule Name: {WindowsLanFirewallManager.DefaultRuleName}\r\n"
             + "Direction & Action: Inbound Allow\r\n"
-            + $"Protocol & Local Port: TCP {port.ToString(CultureInfo.InvariantCulture)}\r\n"
+            + $"Protocol & Local Port: TCP {portText}\r\n"
             + "Network Profile: Private only (Public and Domain networks stay blocked)\r\n"
             + "Remote Addresses: LocalSubnet only\r\n"
             + $"Program Path: {fullProgramPath}\r\n\r\n"
-            + $"Do you explicitly authorize creating this inbound firewall rule and opening TCP port {port.ToString(CultureInfo.InvariantCulture)}?";
+            + $"Do you explicitly authorize creating this inbound firewall rule and opening TCP port {portText}?";
     }
 
     internal static LanFirewallRuleSpec AuthorizeAndOpenFirewallPort(

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Windows;
 using JTS.WindowsCompanion.Enrollment;
 using JTS.WindowsCompanion.LanRelay;
 using JTS.WindowsCompanion.UnattendedInstallation;
@@ -32,15 +33,22 @@ internal static class Program
         if (!Environment.UserInteractive || RuntimeInformation.ProcessArchitecture != Architecture.X64) return 3;
         try
         {
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-            ApplicationConfiguration.Initialize();
             using var bundle = SetupBundle.OpenCurrent();
             if (mode == SetupEntryMode.DelegatedInstallation) return DelegatedSetup.Run(plan, bundle.Directory);
             if (mode == SetupEntryMode.LanDirectInstallation) return EnrollmentCommand.RunLanDirectInstallAsync(plan, bundle.Directory).GetAwaiter().GetResult();
             if (cli) return EnrollmentCommand.RunAsync(plan, bundle.Directory).GetAwaiter().GetResult();
-            using var form = new SetupForm(bundle.Directory, WindowsInstallationPresence.Inspect());
-            Application.Run(form);
-            return form.ExitCode;
+
+            var window = new SetupWindow(bundle.Directory, WindowsInstallationPresence.Inspect());
+            if (Application.Current is not null)
+            {
+                window.ShowDialog();
+            }
+            else
+            {
+                var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                app.Run(window);
+            }
+            return window.ExitCode;
         }
         catch (Exception error)
         {
@@ -56,8 +64,11 @@ internal static class Program
             else
             {
                 // Never expose exception messages, paths, environment data or nested errors to this elevated UI.
-                MessageBox.Show("The connection manager could not be opened safely. Keep the complete, unmodified release bundle together and check the local service. No automatic repair was attempted.",
-                    SetupText.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(
+                    SetupLocalization.ForCurrentCulture().SafeOpenFailureMessage,
+                    SetupText.Title,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
             }
             return 1;
         }

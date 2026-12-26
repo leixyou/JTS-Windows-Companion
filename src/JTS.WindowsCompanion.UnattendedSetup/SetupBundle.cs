@@ -1,3 +1,4 @@
+using System.IO;
 using JTS.WindowsCompanion.Security;
 
 namespace JTS.WindowsCompanion.UnattendedSetup;
