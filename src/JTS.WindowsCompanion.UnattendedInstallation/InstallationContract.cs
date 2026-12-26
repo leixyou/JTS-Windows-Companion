@@ -21,6 +21,10 @@ public sealed record LanDirectInstallationOptions(
     bool AllowPublicInterfaces,
     IReadOnlyList<string> AdmittedControllerSpkis)
 {
+    /// <summary>Native LAN Direct (<c>jts-direct-v1</c>) TCP port, matching <c>DirectCompanionLimits.DefaultPort</c>.</summary>
+    public const int DefaultPort = 49872;
+    /// <summary>Port used by the legacy LAN Direct (HTTPS relay emulation) build.</summary>
+    public const int LegacyPort = 8443;
     private const string P256CurveOid = "1.2.840.10045.3.1.7";
 
     internal void Validate()
