@@ -93,6 +93,7 @@ public sealed class ConfigurationTests
         Assert.Equal("JTSCompanionDesktopBroker25", parsed.DesktopBrokerPipe);
         Assert.NotNull(parsed.LanDirect);
         Assert.False(parsed.LanDirect!.Enabled);
+        Assert.Equal(49872, parsed.LanDirect.Port);
     }
 
     [Theory]

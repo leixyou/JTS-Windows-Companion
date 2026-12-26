@@ -18,11 +18,17 @@ internal static class EnrollmentCommand
         var relayOrigin = LanDirectInput.ResolveCliLanOrigin(plan.RelayOrigin, plan.LanPort);
         var lanOptions = LanDirectInput.BuildOptions(plan.LanPort, plan.AdmittedControllerSpkis ?? []);
         var approvedAtUtc = DateTimeOffset.UtcNow;
+        var presence = WindowsInstallationPresence.Inspect();
 
-        var installed = await WindowsUnattendedInstaller.InstallWithConsentAsync(
-            bundleDirectory,
-            relayOrigin,
-            lanOptions).ConfigureAwait(false);
+        var installed = presence == CompanionInstallationPresence.Installed
+            ? await WindowsUnattendedInstaller.UpgradeInstalledAsync(
+                bundleDirectory,
+                relayOrigin,
+                lanOptions).ConfigureAwait(false)
+            : await WindowsUnattendedInstaller.InstallWithConsentAsync(
+                bundleDirectory,
+                relayOrigin,
+                lanOptions).ConfigureAwait(false);
 
         var authorityExe = installed.AuthorityExecutablePath
             ?? WindowsUnattendedInstaller.GetInstalledAuthorityExecutablePath(installed.EnrollmentId);
