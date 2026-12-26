@@ -16,7 +16,7 @@ internal sealed record SetupEntryPlan(
     SetupEntryMode Mode,
     bool IsLanDirect = false,
     bool FirewallAuthorized = false,
-    int LanPort = WindowsLanFirewallManager.DefaultPort,
+    int LanPort = LanDirectInput.DefaultPort,
     string? RelayOrigin = null,
     IReadOnlyList<string>? AdmittedControllerSpkis = null,
     string? DelegatedInputPath = null,
@@ -79,7 +79,7 @@ internal static class SetupEntryArguments
                     if (enrollCode) throw Rejected();
                     enrollCode = true;
                     break;
-                case "--port":
+                case "--port" or "--lan-port":
                     if (portText is not null || i + 1 >= arguments.Length) throw Rejected();
                     portText = arguments[++i];
                     break;

@@ -18,11 +18,17 @@ internal static class EnrollmentCommand
         var relayOrigin = LanDirectInput.ResolveCliLanOrigin(plan.RelayOrigin, plan.LanPort);
         var lanOptions = LanDirectInput.BuildOptions(plan.LanPort, plan.AdmittedControllerSpkis ?? []);
         var approvedAtUtc = DateTimeOffset.UtcNow;
+        var presence = WindowsInstallationPresence.Inspect();
 
-        var installed = await WindowsUnattendedInstaller.InstallWithConsentAsync(
-            bundleDirectory,
-            relayOrigin,
-            lanOptions).ConfigureAwait(false);
+        var installed = presence == CompanionInstallationPresence.Installed
+            ? await WindowsUnattendedInstaller.UpgradeInstalledAsync(
+                bundleDirectory,
+                relayOrigin,
+                lanOptions).ConfigureAwait(false)
+            : await WindowsUnattendedInstaller.InstallWithConsentAsync(
+                bundleDirectory,
+                relayOrigin,
+                lanOptions).ConfigureAwait(false);
 
         var authorityExe = installed.AuthorityExecutablePath
             ?? WindowsUnattendedInstaller.GetInstalledAuthorityExecutablePath(installed.EnrollmentId);
@@ -125,9 +131,13 @@ internal static class EnrollmentCommand
     internal static string? SafeErrorCode(string? code) => code switch
     {
         null => null,
-        "ENROLLMENT_ACCESS_DENIED" or "ENROLLMENT_SERVICE_UNAVAILABLE" or "ENROLLMENT_CODE_INVALID"
-            or "ENROLLMENT_ORIGIN_MISMATCH" or "ENROLLMENT_ATTEMPT_ACTIVE" or "ENROLLMENT_INVITATION_CLOSED"
-            or "ENROLLMENT_RELAY_UNAVAILABLE" or "ENROLLMENT_VERIFICATION_FAILED" => code,
+        "ENROLLMENT_ACCESS_DENIED" or "ENROLLMENT_SERVICE_UNAVAILABLE" or "ENROLLMENT_DIRECT_UNAVAILABLE"
+            or "ENROLLMENT_REQUEST_INVALID" or "ENROLLMENT_CODE_INVALID" or "ENROLLMENT_ORIGIN_MISMATCH"
+            or "ENROLLMENT_ATTEMPT_ACTIVE" or "ENROLLMENT_INVITATION_CLOSED" or "ENROLLMENT_RELAY_UNAVAILABLE"
+            or "ENROLLMENT_VERIFICATION_FAILED" or "DIRECT_ENROLL_EXPIRED" or "DIRECT_ENROLL_NOT_FOUND"
+            or "DIRECT_ENROLL_ALREADY_BOUND" or "DIRECT_ENROLL_PEER_ALREADY_PAIRED" or "DIRECT_ENROLL_REJECTED"
+            or "DIRECT_ENROLL_TLS_DOWNGRADE_REJECTED" or "DIRECT_INVITATION_CAPACITY_EXCEEDED"
+            or "DIRECT_ENDPOINT_INVALID" => code,
         _ => "ENROLLMENT_FAILED"
     };
 }

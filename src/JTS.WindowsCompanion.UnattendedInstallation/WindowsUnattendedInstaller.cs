@@ -16,7 +16,7 @@ public sealed record InstalledUnattendedSupport(
     string? AuthorityExecutablePath = null);
 
 /// <summary>First install only, through a visible elevated Windows setup host. Never called by a relay/MCP request.</summary>
-public static class WindowsUnattendedInstaller
+public static partial class WindowsUnattendedInstaller
 {
     public static string GetInstalledAuthorityExecutablePath(Guid enrollmentId)
     {

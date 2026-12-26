@@ -7,8 +7,8 @@ public sealed class SetupPresentationTests
 {
     [Theory]
     [InlineData("https://relay.example", "https://relay.example/")]
-    [InlineData(" https://192.0.2.10:8443/ ", "https://192.0.2.10:8443/")]
-    [InlineData("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443/")]
+    [InlineData(" https://192.0.2.10:49872/ ", "https://192.0.2.10:49872/")]
+    [InlineData("https://[2001:db8::1]:49872", "https://[2001:db8::1]:49872/")]
     public void ExplicitHttpsRootNormalizes(string input, string expected)
     { Assert.True(RelayOriginInput.TryNormalize(input, out var actual)); Assert.Equal(expected, actual); }
 
@@ -24,8 +24,17 @@ public sealed class SetupPresentationTests
     [Fact]
     public void UnknownFailureNeverEchoesSecretsOrPermitsRetry()
     {
-        var value = SetupFailure.From(new IOException("secret user path token", new Exception("more secret")));
-        Assert.DoesNotContain("secret", value.Text); Assert.False(value.MayRetry);
+        var value = SetupFailure.From(new IOException("jtswin://pair/SECRET_PAIRING_TOKEN", new Exception("more secret")));
+        Assert.DoesNotContain("SECRET_PAIRING_TOKEN", value.Text);
+        Assert.DoesNotContain("jtswin://pair/", value.Text);
+        Assert.False(value.MayRetry);
+
+        var portInvalidEn = SetupFailure.From(new IOException("LAN_FIREWALL_PORT_INVALID"), SetupLanguage.English);
+        var portInvalidZh = SetupFailure.From(new IOException("LAN_FIREWALL_PORT_INVALID"), SetupLanguage.Chinese);
+        Assert.Contains("49872", portInvalidEn.Text);
+        Assert.Contains("49872", portInvalidZh.Text);
+        Assert.DoesNotContain("8443", portInvalidEn.Text);
+        Assert.DoesNotContain("8443", portInvalidZh.Text);
     }
     [Fact]
     public void OnlyTypedPreTransactionDeclineAllowsRetry()

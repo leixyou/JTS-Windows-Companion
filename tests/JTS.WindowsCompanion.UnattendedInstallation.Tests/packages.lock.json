@@ -166,6 +166,8 @@
       "jts.windowscompanion.lanrelay": {
         "type": "Project",
         "dependencies": {
+          "JTS.WindowsCompanion.Control": "[2.0.0, )",
+          "JTS.WindowsCompanion.Pairing": "[2.0.0, )",
           "JTS.WindowsCompanion.Relay": "[2.0.0, )",
           "JTS.WindowsCompanion.Runtime": "[2.0.0, )"
         }

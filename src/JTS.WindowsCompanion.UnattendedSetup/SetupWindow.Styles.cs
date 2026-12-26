@@ -216,6 +216,62 @@ internal sealed partial class SetupWindow
         VerticalAlignment = VerticalAlignment.Center,
     };
 
+    internal static Path CreateBellIcon(Brush stroke) => new()
+    {
+        Width = 15,
+        Height = 15,
+        Stretch = Stretch.None,
+        Stroke = stroke,
+        StrokeThickness = 1.45,
+        StrokeLineJoin = PenLineJoin.Round,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        Data = Geometry.Parse("M 7.5,1.6 C 5.0,1.6 3.4,3.4 3.4,5.9 L 3.4,8.8 L 2.1,10.5 L 12.9,10.5 L 11.6,8.8 L 11.6,5.9 C 11.6,3.4 10.0,1.6 7.5,1.6 Z M 6.0,11.6 C 6.3,12.5 6.9,13.0 7.5,13.0 C 8.1,13.0 8.7,12.5 9.0,11.6"),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    internal static Path CreateWarningTriangleIcon(Brush stroke) => new()
+    {
+        Width = 15,
+        Height = 15,
+        Stretch = Stretch.None,
+        Stroke = stroke,
+        StrokeThickness = 1.45,
+        StrokeLineJoin = PenLineJoin.Round,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        Data = Geometry.Parse("M 7.5,1.8 L 13.5,12.6 L 1.5,12.6 Z M 7.5,5.6 L 7.5,8.8 M 7.5,10.8 L 7.5,11.0"),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    internal static Path CreateCheckIcon(Brush stroke) => new()
+    {
+        Width = 13,
+        Height = 13,
+        Stretch = Stretch.None,
+        Stroke = stroke,
+        StrokeThickness = 1.75,
+        StrokeLineJoin = PenLineJoin.Round,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        Data = Geometry.Parse("M 2.0,6.8 L 5.4,10.2 L 11.2,3.4"),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    internal static Path CreateCrossIcon(Brush stroke) => new()
+    {
+        Width = 11.5,
+        Height = 11.5,
+        Stretch = Stretch.None,
+        Stroke = stroke,
+        StrokeThickness = 1.6,
+        StrokeLineJoin = PenLineJoin.Round,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        Data = Geometry.Parse("M 2.0,2.0 L 9.5,9.5 M 9.5,2.0 L 2.0,9.5"),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
     internal static Border CreateStepBadge(string numberText)
     {
         return new Border
@@ -631,6 +687,116 @@ internal sealed partial class SetupWindow
         var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
         disabled.Setters.Add(new Setter(Border.BackgroundProperty, BrushHex("#F8FAFC"), "border"));
         disabled.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#E2E8F0"), "border"));
+        template.Triggers.Add(disabled);
+
+        style.Setters.Add(new Setter(Control.TemplateProperty, template));
+        return style;
+    }
+
+    internal static Style CreateFluentDirectCodeTextBoxStyle()
+    {
+        var style = new Style(typeof(TextBox));
+        style.Setters.Add(new Setter(Control.FontFamilyProperty, MonoFontFamily));
+        style.Setters.Add(new Setter(Control.FontSizeProperty, 12.8));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, BrushHex("#0F172A")));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, BrushHex("#F8FAFC")));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, BrushHex("#CBD5E1")));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(11, 0, 11, 0)));
+        style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
+        style.Setters.Add(new Setter(TextBoxBase.CaretBrushProperty, BrushHex("#2563EB")));
+        style.Setters.Add(new Setter(TextBoxBase.SelectionBrushProperty, BrushHex("#93C5FD")));
+        style.Setters.Add(new Setter(UIElement.SnapsToDevicePixelsProperty, true));
+
+        var template = new ControlTemplate(typeof(TextBox));
+        var border = new FrameworkElementFactory(typeof(Border), "border");
+        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+        border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7.5));
+        border.SetValue(UIElement.SnapsToDevicePixelsProperty, true);
+
+        var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        host.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        host.SetValue(FrameworkElement.MarginProperty, new Thickness(0));
+        border.AppendChild(host);
+        template.VisualTree = border;
+
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#94A3B8"), "border"));
+        template.Triggers.Add(hover);
+
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#2563EB"), "border"));
+        focus.Setters.Add(new Setter(Border.BackgroundProperty, BrushHex("#FFFFFF"), "border"));
+        template.Triggers.Add(focus);
+
+        var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+        disabled.Setters.Add(new Setter(Border.BackgroundProperty, BrushHex("#F8FAFC"), "border"));
+        disabled.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#E2E8F0"), "border"));
+        disabled.Setters.Add(new Setter(Control.ForegroundProperty, BrushHex("#64748B")));
+        template.Triggers.Add(disabled);
+
+        style.Setters.Add(new Setter(Control.TemplateProperty, template));
+        return style;
+    }
+
+    internal static Style CreateFluentCheckBoxStyle()
+    {
+        var style = new Style(typeof(CheckBox));
+        style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFontFamily));
+        style.Setters.Add(new Setter(Control.FontSizeProperty, 12.6));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, BrushHex("#1E293B")));
+        style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+        style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
+        style.Setters.Add(new Setter(UIElement.SnapsToDevicePixelsProperty, true));
+
+        var template = new ControlTemplate(typeof(CheckBox));
+        var root = new FrameworkElementFactory(typeof(StackPanel));
+        root.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        root.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        root.SetValue(Panel.BackgroundProperty, Brushes.Transparent);
+
+        var box = new FrameworkElementFactory(typeof(Border), "checkBoxBorder");
+        box.SetValue(FrameworkElement.WidthProperty, 17.5);
+        box.SetValue(FrameworkElement.HeightProperty, 17.5);
+        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(4.5));
+        box.SetValue(Border.BackgroundProperty, BrushHex("#FFFFFF"));
+        box.SetValue(Border.BorderBrushProperty, BrushHex("#94A3B8"));
+        box.SetValue(Border.BorderThicknessProperty, new Thickness(1.2));
+        box.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        box.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
+
+        var glyph = new FrameworkElementFactory(typeof(Path), "checkGlyph");
+        glyph.SetValue(Path.DataProperty, Geometry.Parse("M 3.2,8.8 L 6.8,12.2 L 13.8,4.6"));
+        glyph.SetValue(Shape.StrokeProperty, Brushes.White);
+        glyph.SetValue(Shape.StrokeThicknessProperty, 1.85);
+        glyph.SetValue(Shape.StrokeStartLineCapProperty, PenLineCap.Round);
+        glyph.SetValue(Shape.StrokeEndLineCapProperty, PenLineCap.Round);
+        glyph.SetValue(Shape.StrokeLineJoinProperty, PenLineJoin.Round);
+        glyph.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
+        box.AppendChild(glyph);
+
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        content.SetValue(ContentPresenter.RecognizesAccessKeyProperty, false);
+
+        root.AppendChild(box);
+        root.AppendChild(content);
+        template.VisualTree = root;
+
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#2563EB"), "checkBoxBorder"));
+        template.Triggers.Add(hover);
+
+        var checkedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
+        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, BrushHex("#2563EB"), "checkBoxBorder"));
+        checkedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#1D4ED8"), "checkBoxBorder"));
+        checkedTrigger.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "checkGlyph"));
+        template.Triggers.Add(checkedTrigger);
+
+        var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+        disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.58));
         template.Triggers.Add(disabled);
 
         style.Setters.Add(new Setter(Control.TemplateProperty, template));

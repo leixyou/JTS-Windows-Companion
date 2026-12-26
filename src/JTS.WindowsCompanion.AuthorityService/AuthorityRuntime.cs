@@ -22,6 +22,26 @@ internal delegate Func<CancellationToken, Task>? AuthorityManagementLoopFactory(
     Action<string>? onBeforeEnroll,
     Action? onAfterRevoke);
 
+/// <summary>Management loop factory that also receives the LAN Direct (<c>jts-direct-v1</c>) management bridge, when hosted.</summary>
+internal delegate Func<CancellationToken, Task>? AuthorityDirectManagementLoopFactory(
+    EnrollmentCoordinator coordinator,
+    Action? onStatusQueried,
+    Action<string>? onBeforeEnroll,
+    Action? onAfterRevoke,
+    IDirectEnrollmentManagement? direct);
+
+/// <summary>How an enabled <c>lanDirect</c> configuration is served on <c>lanDirect.port</c>.</summary>
+internal enum AuthorityLanTransport
+{
+    /// <summary>Native raw-TCP <c>JTSD</c> / <c>jts-direct-v1</c> server matching JTS Terminal 2 (production default).</summary>
+    Direct,
+    /// <summary>
+    /// Test-only: the legacy embedded HTTPS <c>jts-relay-v1</c> relay emulation. Kept so full-stack tests can exercise the
+    /// relay wire protocol (identical to an external JTS Relay) without network infrastructure. Never selected in production.
+    /// </summary>
+    LegacyRelayEmulation,
+}
+
 // Keep protected resources leased until the control host confirms drain. Never release beneath a live executor.
 internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationToken, Task> run,
     Func<ValueTask> drain, IReadOnlyList<IDisposable> resources) : IAuthorityRuntime
@@ -32,6 +52,10 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
 
     public DateTimeOffset IdentityExpiresAt => expiry;
     internal EmbeddedLanRelayServer? LanRelay { get; init; }
+    internal DirectLanServer? DirectLan { get; init; }
+    internal AuthorityDirectManagement? DirectManagement { get; init; }
+    /// <summary>True when outbound relay polling loops run (an external relay origin is configured).</summary>
+    internal bool RelayLoopsEnabled { get; init; } = true;
 
     public Task RunAsync(CancellationToken token)
     { ObjectDisposedException.ThrowIf(_disposed, this); return run(token); }
@@ -72,6 +96,41 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
             LanRelay = lanRelay,
         };
 
+    /// <summary>
+    /// Direct-only runtime: no outbound relay HTTPS/WebSocket polling. The control host (durable job recovery, revocation
+    /// cascade, <see cref="CompanionControlHost.ServeDirectAsync"/>) stays alive through <paramref name="service"/>, and its
+    /// scheduler completion is supervised instead of <see cref="CompanionRelayControlService.RunAsync"/>.
+    /// </summary>
+    internal static AuthorityRuntime OwnDirect(CompanionRelayControlService service, DirectLanServer directLan,
+        AuthorityDirectManagement directManagement, bool relayLoops, DateTimeOffset expiry, IReadOnlyList<IDisposable> resources,
+        params Func<CancellationToken, Task>[] additional)
+        => new(
+            expiry,
+            token => RunTogetherAsync(relayLoops
+                ? [service.RunAsync, .. additional]
+                : [token2 => SuperviseHostAsync(service.Host, token2), .. additional], token),
+            async () =>
+            {
+                // Stop accepting and cut direct sockets before the shared control host drains.
+                await directLan.StopAsync().ConfigureAwait(false);
+                await service.DisposeAsync().ConfigureAwait(false);
+            },
+            resources)
+        {
+            DirectLan = directLan,
+            DirectManagement = directManagement,
+            RelayLoopsEnabled = relayLoops,
+        };
+
+    private static async Task SuperviseHostAsync(CompanionControlHost host, CancellationToken token)
+    {
+        var completion = host.Completion;
+        await Task.WhenAny(completion, Task.Delay(Timeout.Infinite, token)).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        await completion.ConfigureAwait(false);
+        throw new AuthorityException("AUTHORITY_COMPONENT_STOPPED");
+    }
+
     internal static AuthorityRuntime OpenHosted(
         string root,
         string sharedRoot,
@@ -85,7 +144,9 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
         IDesktopBrokerClient? desktopBrokerOverride = null,
         AuthorityManagementLoopFactory? createManagementLoop = null,
         TimeProvider? clock = null,
-        CancellationToken stop = default)
+        CancellationToken stop = default,
+        AuthorityDirectManagementLoopFactory? createDirectManagementLoop = null,
+        AuthorityLanTransport lanTransport = AuthorityLanTransport.Direct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(sharedRoot);
@@ -166,7 +227,13 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
             Action<string>? onBeforeEnroll = null;
             Action? onAfterRevoke = null;
 
-            if (config.LanDirect is { Enabled: true } lan)
+            var directLanConfig = config.LanDirect is { Enabled: true } enabledLan && lanTransport == AuthorityLanTransport.Direct
+                ? enabledLan : null;
+            // A relay origin that merely names this PC's own LAN host/port is a placeholder, not a distinct relay:
+            // never poll DirectLanServer's raw JTSD port with outbound HTTPS/WebSocket relay clients.
+            var relayLoops = directLanConfig is null || ResolveConfiguredLanPublicHost(config.RelayOrigin, directLanConfig) is null;
+
+            if (config.LanDirect is { Enabled: true } lan && lanTransport == AuthorityLanTransport.LegacyRelayEmulation)
             {
                 stop.ThrowIfCancellationRequested();
 
@@ -287,13 +354,15 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
             resources.Add(new AsyncResource(files));
 
             var desktopBroker = desktopBrokerOverride ?? new NamedPipeDesktopBrokerClient(config.DesktopBrokerPipe);
+            // LAN Direct controllers sign desktop.authorize (jts-desktop-grant-v1) for the "direct://local" origin.
             var desktopAuthorization = new DesktopAuthorizationHandler(
                 config.RelayOrigin.AbsoluteUri,
                 endpointIdentity,
                 pairings,
                 grants,
                 desktopGrants,
-                effectiveClock);
+                effectiveClock,
+                allowDirectLocalOrigin: config.LanDirect is { Enabled: true });
             var desktopLane = new RelayDesktopLane(pairings, grants, desktopGrants, desktopBroker, effectiveClock);
 
             stop.ThrowIfCancellationRequested();
@@ -316,6 +385,90 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 desktopAuthorization: desktopAuthorization,
                 desktopBroker: desktopBroker);
 
+            DirectLanServer? directLan = null;
+            DirectEnrollmentCoordinator? directEnrollment = null;
+            Func<string, Guid, CancellationToken, ValueTask> revokePairing = service.RevokePairingAsync;
+            Func<string, Guid, CancellationToken, ValueTask> revokeGrant = service.RevokeGrantDurablyAsync;
+            if (directLanConfig is not null)
+            {
+                stop.ThrowIfCancellationRequested();
+                DirectLanServer? activeDirect = null;
+                directEnrollment = new DirectEnrollmentCoordinator(
+                    endpointIdentity,
+                    pairings,
+                    grants,
+                    desktopGrants,
+                    activatePairing: async (owner, pairingId, token) =>
+                    {
+                        if (relayLoops)
+                        {
+                            try { await service.ActivatePairingAsync(owner, pairingId, token).ConfigureAwait(false); }
+                            catch (ControlProtocolException) { /* Relay epoch bookkeeping only; the direct activation below is authoritative. */ }
+                        }
+                        await (activeDirect ?? throw new AuthorityException("AUTHORITY_DIRECT_NOT_STARTED"))
+                            .ActivatePairingAsync(owner, pairingId, token).ConfigureAwait(false);
+                    },
+                    companionSpkiBase64: identityDescription.PublicKeySpkiBase64,
+                    clock: effectiveClock);
+                resources.Add(directEnrollment);
+
+                var subnetOptions = new LanSubnetPolicyOptions { AllowPublicInterfaces = directLanConfig.AllowPublicInterfaces };
+                directLan = new DirectLanServer(
+                    new DirectLanServerOptions
+                    {
+                        BindAddress = directLanConfig.BindAddress,
+                        Port = directLanConfig.Port,
+                        SubnetPolicyOptions = subnetOptions,
+                        Clock = effectiveClock,
+                    },
+                    endpointIdentity,
+                    pairings,
+                    service.Host,
+                    directEnrollment,
+                    new Dictionary<RelayLane, ICompanionRelayLaneHandler>
+                    {
+                        [RelayLane.File] = files,
+                        [RelayLane.Rdp] = new RelayRdpLane(pairings),
+                        [RelayLane.Desktop] = desktopLane,
+                    },
+                    desktopGrants,
+                    desktopBroker,
+                    new LanSubnetPolicy(subnetOptions, effectiveClock));
+                resources.Add(directLan);
+                activeDirect = directLan;
+
+                // Relay-signed revocations (external relay mode) must also cut live direct sockets of the same peer.
+                var direct = directLan;
+                revokePairing = async (owner, pairingId, token) =>
+                {
+                    await service.RevokePairingAsync(owner, pairingId, token).ConfigureAwait(false);
+                    var stopped = direct.StopPeer(owner, pairingId);
+                    try { await Task.WhenAll(stopped).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false); }
+                    catch { /* Sessions were cancelled; the reconcile loop re-checks the revoked epoch. */ }
+                };
+                revokeGrant = direct.RevokeGrantDurablyAsync;
+
+                // Listen before the management pipe can mint invitations naming this port.
+                directLan.Start();
+                if (!relayLoops)
+                {
+                    // jts-pair:// relay codes cannot complete without a relay; LAN Direct uses Windows-generated jtswin://pair codes.
+                    onBeforeEnroll = _ => throw new EnrollmentException("ENROLLMENT_LAN_DIRECT_REQUIRES_WINDOWS_CODE");
+                }
+            }
+
+            var directManagement = new AuthorityDirectManagement(
+                config.DeviceId,
+                directEnrollment,
+                directLan,
+                pairings,
+                grants,
+                desktopGrants,
+                desktopBroker,
+                service.Host,
+                relayLoops ? service.RevokePairingAsync : null,
+                effectiveClock);
+
             var enrollment = new EnrollmentCoordinator(
                 State("enrollment-attempts.sealed"),
                 config.RelayOrigin.AbsoluteUri,
@@ -325,8 +478,8 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 checkPath,
                 pairings,
                 grants,
-                service.RevokePairingAsync,
-                service.RevokeGrantDurablyAsync,
+                revokePairing,
+                revokeGrant,
                 service.ActivatePairingAsync,
                 relay,
                 service.DrainRevokedPeerAsync,
@@ -334,12 +487,31 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 desktopBroker);
             resources.Add(enrollment);
 
-            var components = new List<Func<CancellationToken, Task>> { enrollment.RunAsync };
-            var managementLoop = createManagementLoop?.Invoke(enrollment, onStatusQueried, onBeforeEnroll, onAfterRevoke);
+            var components = new List<Func<CancellationToken, Task>>();
+            if (relayLoops)
+                components.Add(enrollment.RunAsync);
+            var managementLoop = createDirectManagementLoop is not null
+                ? createDirectManagementLoop(enrollment, onStatusQueried, onBeforeEnroll, onAfterRevoke, directManagement)
+                : createManagementLoop?.Invoke(enrollment, onStatusQueried, onBeforeEnroll, onAfterRevoke);
             if (managementLoop is not null)
                 components.Add(managementLoop);
 
-            return Own(service, lanRelay, identityDescription.CertificateExpiresAt, resources, [.. components]);
+            if (directLan is not null)
+                return OwnDirect(service, directLan, directManagement, relayLoops, identityDescription.CertificateExpiresAt, resources, [.. components]);
+            return new AuthorityRuntime(
+                identityDescription.CertificateExpiresAt,
+                token => RunTogetherAsync([service.RunAsync, .. components], token),
+                async () =>
+                {
+                    await service.DisposeAsync().ConfigureAwait(false);
+                    if (lanRelay is not null)
+                        await lanRelay.DisposeAsync().ConfigureAwait(false);
+                },
+                resources)
+            {
+                LanRelay = lanRelay,
+                DirectManagement = directManagement,
+            };
         }
         catch
         {

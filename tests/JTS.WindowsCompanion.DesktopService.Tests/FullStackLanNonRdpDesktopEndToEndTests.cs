@@ -152,7 +152,8 @@ public sealed class FullStackLanNonRdpDesktopEndToEndTests : IDisposable
                     onRevoke);
                 return null;
             },
-            stop: runtimeStop.Token);
+            stop: runtimeStop.Token,
+            lanTransport: AuthorityLanTransport.LegacyRelayEmulation);
 
         Assert.NotNull(runtime.LanRelay);
         Assert.True(runtime.LanRelay!.AdmissionStore.IsPairingWindowActive);

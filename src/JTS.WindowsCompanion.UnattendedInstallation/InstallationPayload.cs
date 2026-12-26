@@ -40,5 +40,36 @@ internal sealed class InstallationPayload : IDisposable
         { output.Write(_manifest); output.Flush(flushToDisk: true); }
         foreach (var name in _names) Manifest.VerifyFile(Path.Combine(protectedDirectory, name), name);
     }
+    internal void CopyOverwriteAtomically(string protectedDirectory, Action<string> applyTrustedFileAcl, Action<string, string> replaceFile)
+    {
+        for (var i = 0; i < _names.Length; i++)
+        {
+            var target = Path.Combine(protectedDirectory, _names[i]);
+            var staging = target + ".upgrade.tmp";
+            InstallJournal.RejectLinks(staging);
+            InstallJournal.RejectLinks(target);
+            using (var output = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None, 131072, FileOptions.WriteThrough))
+            {
+                _files[i + 1].Position = 0;
+                _files[i + 1].CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+            applyTrustedFileAcl(staging);
+            replaceFile(staging, target);
+        }
+        var manifestTarget = Path.Combine(protectedDirectory, ReleaseManifestTrust.ManifestFileName);
+        var manifestStaging = manifestTarget + ".upgrade.tmp";
+        InstallJournal.RejectLinks(manifestStaging);
+        InstallJournal.RejectLinks(manifestTarget);
+        using (var output = new FileStream(manifestStaging, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+        {
+            output.Write(_manifest);
+            output.Flush(flushToDisk: true);
+        }
+        applyTrustedFileAcl(manifestStaging);
+        replaceFile(manifestStaging, manifestTarget);
+        foreach (var name in _names)
+            Manifest.VerifyFile(Path.Combine(protectedDirectory, name), name);
+    }
     public void Dispose() { foreach (var file in _files) file.Dispose(); _files.Clear(); }
 }
