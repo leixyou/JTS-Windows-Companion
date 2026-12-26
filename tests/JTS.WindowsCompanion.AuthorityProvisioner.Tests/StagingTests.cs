@@ -126,6 +126,35 @@ public sealed class StagingTests
         finally { release.Set(); await first; }
         Assert.True(File.Exists(f.Paths.FilePath("ready.json")));
     }
+    [Fact]
+    public async Task AllFourDurableSqliteStoresCheckpointAndRemoveWalSidecarsOnDispose()
+    {
+        using var f = new ProvisioningFixture();
+        var deviceId = new string('a', 64);
+        var controllerId = new string('c', 64);
+        var tombstoneId = Guid.NewGuid();
+
+        using (var pairings = DurableRelayPairingStore.CreateNew(f.Paths.FilePath("pairings.sqlite"), deviceId, f.Protector))
+            await pairings.RevokeAsync(controllerId, tombstoneId);
+        using (var grants = DurableControlGrantStore.CreateNew(f.Paths.FilePath("control-grants.sqlite"), f.Protector))
+            await grants.RevokeAsync(controllerId, tombstoneId, CancellationToken.None);
+        using (var desktopGrants = DurableDesktopGrantStore.CreateNew(f.Paths.FilePath("desktop-grants.sqlite"), f.Protector))
+            await desktopGrants.RevokeAsync(controllerId, tombstoneId);
+        using (var jobs = DurableJobStore.CreateNew(f.Paths.FilePath("jobs.sqlite"), f.Protector))
+            Assert.Null(jobs.GetRecoveryRequirement());
+
+        var remainingFiles = Directory.GetFiles(f.Paths.State).Select(Path.GetFileName).ToArray();
+        Assert.DoesNotContain(remainingFiles, static n => n!.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) || n.EndsWith("-shm", StringComparison.OrdinalIgnoreCase));
+
+        using var reopenedPairings = new DurableRelayPairingStore(f.Paths.FilePath("pairings.sqlite"), deviceId, f.Protector);
+        using var reopenedGrants = new DurableControlGrantStore(f.Paths.FilePath("control-grants.sqlite"), f.Protector);
+        using var reopenedDesktop = new DurableDesktopGrantStore(f.Paths.FilePath("desktop-grants.sqlite"), f.Protector);
+        using var reopenedJobs = new DurableJobStore(f.Paths.FilePath("jobs.sqlite"), f.Protector);
+        Assert.Single(reopenedPairings.ListLocally());
+        Assert.Single(reopenedGrants.ListLocally());
+        Assert.Single(reopenedDesktop.ListLocally());
+        Assert.Null(reopenedJobs.GetRecoveryRequirement());
+    }
     [NonWindowsLinkFact]
     public void RedirectedStateDirectoryIsRejectedWithoutTouchingTarget()
     {

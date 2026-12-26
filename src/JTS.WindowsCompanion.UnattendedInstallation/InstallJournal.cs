@@ -13,7 +13,8 @@ internal sealed class InstallJournal
     internal InstallJournal(string path, InstallSnapshot initial)
     {
         _path = Path.GetFullPath(path); initial.Validate();
-        if (initial.Phase != InstallPhase.Prepared || initial.Authority is not null || initial.Worker is not null || initial.DeviceId is not null)
+        if (initial.Phase != InstallPhase.Prepared || initial.Authority is not null || initial.Worker is not null
+            || initial.DeviceId is not null || initial.FailureCode is not null)
             throw new UnattendedInstallationException("INSTALL_INITIAL_JOURNAL_INVALID");
         Current = initial; Write(initial, createNew: true);
     }
@@ -23,7 +24,8 @@ internal sealed class InstallJournal
         if (next.EnrollmentId != Current.EnrollmentId || next.ReleaseHash != Current.ReleaseHash || next.ReleaseId != Current.ReleaseId
             || next.RelayOrigin != Current.RelayOrigin || !Equals(Current.LanDirect, next.LanDirect)
             || (Current.Authority is not null && next.Authority != Current.Authority)
-            || (Current.Worker is not null && next.Worker != Current.Worker) || (Current.DeviceId is not null && next.DeviceId != Current.DeviceId))
+            || (Current.Worker is not null && next.Worker != Current.Worker) || (Current.DeviceId is not null && next.DeviceId != Current.DeviceId)
+            || (Current.FailureCode is not null && next.FailureCode is null))
             throw new UnattendedInstallationException("INSTALL_JOURNAL_BINDING_MISMATCH");
         if (!Transition(Current.Phase, next.Phase)) throw new UnattendedInstallationException("INSTALL_JOURNAL_TRANSITION_REJECTED");
         Write(next, createNew: false); Current = next;

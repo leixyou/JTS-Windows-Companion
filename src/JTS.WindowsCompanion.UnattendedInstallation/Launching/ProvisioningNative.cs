@@ -15,7 +15,6 @@ internal static partial class ProvisioningNative
         internal ushort ShowWindow, ReservedSize;
         internal IntPtr ReservedBytes, Input, Output, Error;
     }
-    [StructLayout(LayoutKind.Sequential)] internal struct StartupInfoEx { internal StartupInfo Info; internal IntPtr Attributes; }
     [StructLayout(LayoutKind.Sequential)] internal struct ProcessInformation { internal IntPtr Process, Thread; internal uint ProcessId, ThreadId; }
     [StructLayout(LayoutKind.Sequential)] internal struct BasicLimit
     {
@@ -71,10 +70,12 @@ internal static partial class ProvisioningNative
     [DllImport("advapi32.dll", EntryPoint = "CreateProcessWithTokenW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool CreateProcessWithToken(SafeAccessTokenHandle token, uint logonFlags,
         string application, StringBuilder command, uint flags, IntPtr environment, string directory,
-        ref StartupInfoEx startup, out ProcessInformation process);
+        ref StartupInfo startup, out ProcessInformation process);
     [DllImport("kernel32.dll")] internal static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", SetLastError = true)]
     internal static extern SafeFileHandle CreateJobObject(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeFileHandle process);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimit info, uint length);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
@@ -87,11 +88,6 @@ internal static partial class ProvisioningNative
     internal static extern bool IsProcessInJob(SafeFileHandle process, SafeFileHandle job, [MarshalAs(UnmanagedType.Bool)] out bool contained);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool TerminateProcess(SafeFileHandle process, uint code);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref nuint size);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, nuint attribute, IntPtr value, nuint size, IntPtr previous, IntPtr returned);
-    [DllImport("kernel32.dll")] internal static extern void DeleteProcThreadAttributeList(IntPtr list);
     internal static void Require(bool result, string code = "PROVISION_NATIVE_OPERATION_FAILED")
     { if (!result) throw new UnattendedInstallationException(code); }
 }

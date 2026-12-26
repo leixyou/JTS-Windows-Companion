@@ -41,9 +41,11 @@ internal static class WindowsIdentityAccess
         string? ancestor = parent;
         while (!string.IsNullOrEmpty(ancestor))
         {
-            Verify(new DirectoryInfo(ancestor), account, ancestor == parent, ancestor == parent);
+            var isParent = string.Equals(ancestor, parent, StringComparison.OrdinalIgnoreCase);
+            Verify(new DirectoryInfo(ancestor), account, isParent, isParent);
             ancestor = Path.GetDirectoryName(ancestor);
         }
+        if (Directory.Exists(full)) Verify(new DirectoryInfo(full), account, true, false);
         foreach (var file in new[] { full, full + ".lease" })
             if (File.Exists(file)) Verify(new FileInfo(file), account, true, false);
         return full;
@@ -53,16 +55,21 @@ internal static class WindowsIdentityAccess
         var sections = AccessControlSections.Owner | AccessControlSections.Access;
         FileSystemSecurity acl = info is DirectoryInfo dir ? dir.GetAccessControl(sections) : ((FileInfo)info).GetAccessControl(sections);
         var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        IdentityAccessPolicy.Object(ParseSecurityDescriptor(descriptor, privateObject), account, privateObject, requireProtected);
+    }
+    internal static IdentitySecurityFacts ParseSecurityDescriptor(RawSecurityDescriptor descriptor, bool privateObject)
+    {
         if (descriptor.Owner is null || descriptor.DiscretionaryAcl is null) throw new RelayIdentityStoreException("IDENTITY_ACL_REJECTED");
         var entries = new List<IdentityAccessEntry>();
         foreach (var item in descriptor.DiscretionaryAcl)
         {
-            if (item is not CommonAce ace || ace.IsCallback || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
+            if (item is not QualifiedAce ace
+                || (privateObject && (item is not CommonAce || ace.IsCallback))
+                || ace.AceQualifier is not (AceQualifier.AccessAllowed or AceQualifier.AccessDenied))
                 throw new RelayIdentityStoreException("IDENTITY_ACL_REJECTED");
             entries.Add(new(ace.SecurityIdentifier.Value, ace.AccessMask, ace.AceQualifier == AceQualifier.AccessAllowed,
                 (ace.AceFlags & AceFlags.InheritOnly) != 0));
         }
-        IdentityAccessPolicy.Object(new(descriptor.Owner.Value, (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, entries.ToArray()),
-            account, privateObject, requireProtected);
+        return new(descriptor.Owner.Value, (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0, entries.ToArray());
     }
 }

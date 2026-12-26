@@ -383,7 +383,14 @@ public sealed partial class DurableJobStore : IDisposable
             if (_disposed) return;
             if (_runtimeAttached) throw new JobRuntimeException("JOB_RUNTIME_STILL_ATTACHED");
             if (_recoveryInProgress) throw new JobRuntimeException("JOB_RECOVERY_IN_PROGRESS");
-            _disposed = true; _db.Dispose(); _lease.Dispose();
+            _disposed = true;
+            if (_db.State == System.Data.ConnectionState.Open)
+            {
+                try { Execute("PRAGMA wal_checkpoint(TRUNCATE);"); }
+                catch { /* Best-effort WAL flush on close; never mask caller exceptions. */ }
+            }
+            _db.Dispose();
+            _lease.Dispose();
         }
     }
 }

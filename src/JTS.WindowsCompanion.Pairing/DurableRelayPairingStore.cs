@@ -119,5 +119,19 @@ public sealed partial class DurableRelayPairingStore : IDisposable
     private void RequireCapacity() { if (Count() >= _capacity) throw new PairingStoreException("PAIRING_STORE_CAPACITY"); }
     private DateTimeOffset Now() => DateTimeOffset.FromUnixTimeMilliseconds(_clock.GetUtcNow().ToUnixTimeMilliseconds());
     private void Check() => ObjectDisposedException.ThrowIf(_disposed, this);
-    public void Dispose() { lock (_gate) { if (_disposed) return; _disposed = true; _db.Dispose(); _lease.Dispose(); } }
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_db.State == System.Data.ConnectionState.Open)
+            {
+                try { Execute("PRAGMA wal_checkpoint(TRUNCATE);"); }
+                catch { /* Best-effort WAL flush on close; never mask caller exceptions. */ }
+            }
+            _db.Dispose();
+            _lease.Dispose();
+        }
+    }
 }

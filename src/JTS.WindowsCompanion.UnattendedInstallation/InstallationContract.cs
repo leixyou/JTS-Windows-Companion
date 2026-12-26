@@ -1,10 +1,21 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 
 namespace JTS.WindowsCompanion.UnattendedInstallation;
 
-internal sealed class UnattendedInstallationException(string code) : IOException(code)
-{ internal string Code { get; } = code; }
+internal sealed class UnattendedInstallationException : IOException
+{
+    internal UnattendedInstallationException(string code, string? diagnosticCode = null)
+        : base(code)
+    {
+        Code = code;
+        DiagnosticCode = InstallSnapshot.IsSafeDiagnosticCode(diagnosticCode) ? diagnosticCode : null;
+    }
+
+    internal string Code { get; }
+    internal string? DiagnosticCode { get; }
+}
 
 internal enum InstallPhase
 {
@@ -117,13 +128,20 @@ public sealed record LanDirectInstallationOptions(
 
 internal sealed record InstallSnapshot(int SchemaVersion, Guid EnrollmentId, string RelayOrigin, string ReleaseId,
     string ReleaseHash, InstallPhase Phase, LocalAccountIdentity? Authority = null, LocalAccountIdentity? Worker = null,
-    string? DeviceId = null, LanDirectInstallationOptions? LanDirect = null)
+    string? DeviceId = null, LanDirectInstallationOptions? LanDirect = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FailureCode = null)
 {
     internal void Validate()
     {
         if (SchemaVersion != 1 || EnrollmentId == Guid.Empty || !Enum.IsDefined(Phase)
             || ReleaseId is not { Length: > 0 and <= 64 } || !ReleaseId.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')
             || !Hash(ReleaseHash) || (DeviceId is not null && !Hash(DeviceId))) throw Invalid();
+        if (FailureCode is not null
+            && (!IsSafeDiagnosticCode(FailureCode)
+                || Phase is not (InstallPhase.RollbackStarted or InstallPhase.RolledBack or InstallPhase.RepairRequired)))
+        {
+            throw Invalid();
+        }
         _ = Origin(RelayOrigin);
         LanDirect?.Validate();
         if (Authority is not null) { Authority.Validate(); if (Authority.EnrollmentId != EnrollmentId || Authority.Role != "authority") throw Invalid(); }
@@ -132,6 +150,9 @@ internal sealed record InstallSnapshot(int SchemaVersion, Guid EnrollmentId, str
         if (Phase is >= InstallPhase.AccountsCreated and <= InstallPhase.Active && Worker is null) throw Invalid();
         if (Phase is >= InstallPhase.StatePrepared and <= InstallPhase.Active && DeviceId is null) throw Invalid();
     }
+    internal static bool IsSafeDiagnosticCode(string? code)
+        => code is { Length: >= 1 and <= 64 }
+            && code.All(static c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_');
     internal static Uri Origin(string text)
     {
         if (text is not { Length: >= 1 and <= 2048 } || text.Any(c => char.IsControl(c) || c == '\\')

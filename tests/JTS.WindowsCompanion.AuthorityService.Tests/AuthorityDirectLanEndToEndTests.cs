@@ -629,4 +629,88 @@ public sealed class AuthorityDirectLanEndToEndTests
 
         public void Dispose() => Certificate.Dispose();
     }
+
+    [Fact]
+    public async Task OpenHostedVerifiesAllProtectedPathsCreatesTransfersAndDesktopGrantsAndLeavesNoWalSidecarsOnDispose()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var tempRoot = Directory.CreateTempSubdirectory("jts-authority-openhosted-paths-");
+        try
+        {
+            var authorityDir = Path.Combine(tempRoot.FullName, "authority");
+            var sharedDir = Path.Combine(tempRoot.FullName, "shared");
+            Directory.CreateDirectory(authorityDir);
+            Directory.CreateDirectory(sharedDir);
+
+            using var companion = new DirectEndpointKeyFixture("Authority-PathCheck-Companion");
+            var protector = new DirectTestProtector();
+
+            // Provision legacy 3 stores (without desktop-grants.sqlite or transfers directory yet) to exercise first-start creation too.
+            using (DurableRelayPairingStore.CreateNew(Path.Combine(authorityDir, "pairings.sqlite"), companion.DeviceId, protector)) { }
+            using (DurableControlGrantStore.CreateNew(Path.Combine(authorityDir, "control-grants.sqlite"), protector)) { }
+            using (DurableJobStore.CreateNew(Path.Combine(authorityDir, "jobs.sqlite"), protector)) { }
+
+            var enrollmentId = Guid.NewGuid();
+            var port = ReserveLoopbackPort();
+            var configJson = $$"""
+                {
+                  "schemaVersion": 2,
+                  "enabled": true,
+                  "enrollmentId": "{{enrollmentId:D}}",
+                  "deviceId": "{{companion.DeviceId}}",
+                  "authoritySid": "S-1-5-21-111111111-222222222-333333333-1001",
+                  "relayOrigin": "https://127.0.0.1:{{port}}/",
+                  "worker": {
+                    "accountName": ".\\JTS25W_testworker",
+                    "accountSid": "S-1-5-21-111111111-222222222-333333333-1002",
+                    "executablePath": "C:\\Program Files\\JTS Terminal\\Companion25\\JTS.WindowsCompanion.WorkerRunner.exe"
+                  },
+                  "desktopBrokerPipe": "JTSCompanionDesktopBroker25_PathCheckTest",
+                  "lanDirect": {
+                    "enabled": true,
+                    "bindAddress": "127.0.0.1",
+                    "port": {{port}},
+                    "allowPublicInterfaces": false,
+                    "admittedControllerSpkis": []
+                  }
+                }
+                """;
+            var config = AuthorityConfiguration.Parse(Encoding.UTF8.GetBytes(configJson));
+            var checkedSnapshots = new List<(string Name, bool ExistsAsFile, bool ExistsAsDir)>();
+
+            var runtime = AuthorityRuntime.OpenHosted(
+                root: authorityDir,
+                sharedRoot: sharedDir,
+                config: config,
+                endpointIdentity: companion.Identity,
+                identityDescription: companion.Description,
+                protector: protector,
+                checkPath: p => checkedSnapshots.Add((Path.GetFileName(p), File.Exists(p), Directory.Exists(p))),
+                createExecutor: () => new EchoDirectJobExecutor(),
+                desktopBrokerOverride: new EchoDirectDesktopBroker(),
+                createDirectManagementLoop: static (_, _, _, _, _) => null,
+                stop: cts.Token);
+
+            await runtime.DisposeAsync();
+
+            // Verify transfers directory was checked before creation (false) and after creation (true).
+            var transfersChecks = checkedSnapshots.Where(c => c.Name == "transfers").ToArray();
+            Assert.Equal(2, transfersChecks.Length);
+            Assert.False(transfersChecks[0].ExistsAsDir);
+            Assert.True(transfersChecks[1].ExistsAsDir);
+
+            // Verify desktop-grants.sqlite was created and verified after creation alongside the other three SQLite stores.
+            Assert.Contains(checkedSnapshots, static c => c.Name == "desktop-grants.sqlite" && c.ExistsAsFile);
+            Assert.Contains(checkedSnapshots, static c => c.Name == "pairings.sqlite" && c.ExistsAsFile);
+            Assert.Contains(checkedSnapshots, static c => c.Name == "control-grants.sqlite" && c.ExistsAsFile);
+            Assert.Contains(checkedSnapshots, static c => c.Name == "jobs.sqlite" && c.ExistsAsFile);
+
+            var afterDisposeFiles = Directory.GetFiles(authorityDir).Select(Path.GetFileName).ToArray();
+            Assert.DoesNotContain(afterDisposeFiles, static n => n!.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) || n.EndsWith("-shm", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { tempRoot.Delete(recursive: true); } catch { }
+        }
+    }
 }
