@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="../JTS.WindowsCompanion.UnattendedInstallation/JTS.WindowsCompanion.UnattendedInstallation.csproj" />
     <ProjectReference Include="../JTS.WindowsCompanion.Enrollment/JTS.WindowsCompanion.Enrollment.csproj" />
+    <ProjectReference Include="../JTS.WindowsCompanion.LanRelay/JTS.WindowsCompanion.LanRelay.csproj" />
   </ItemGroup>
   <Target Name="RequireEmbeddedCompanionReleaseKey" BeforeTargets="Publish">
     <Error Condition="'$(CompanionReleasePublicKeyPath)' == '' Or !Exists('$(CompanionReleasePublicKeyPath)')"

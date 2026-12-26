@@ -9,7 +9,8 @@ public sealed class InstallationPayloadPlanTests
     public void InstallsAuthenticatedAdjacentNativeCodeButNotUi()
     {
         var plan = InstallationPayloadPlan.SelectFiles(2, Files);
-        Assert.Equal(4, plan.Length); Assert.Contains("e_sqlite3.dll", plan);
+        Assert.Equal(5, plan.Length); Assert.Contains("e_sqlite3.dll", plan);
+        Assert.Contains("JTS.WindowsCompanion.DesktopService.exe", plan);
         Assert.DoesNotContain(InstallationPayloadPlan.SetupName, plan);
     }
     [Theory]
@@ -19,6 +20,7 @@ public sealed class InstallationPayloadPlanTests
     [Theory]
     [InlineData("e_sqlite3.dll")]
     [InlineData("JTS.WindowsCompanion.WorkerRunner.exe")]
+    [InlineData("JTS.WindowsCompanion.DesktopService.exe")]
     [InlineData("JTS.WindowsCompanion.UnattendedSetup.exe")]
     public void MissingRequiredPayloadFails(string omitted)
         => Assert.Throws<UnattendedInstallationException>(() => InstallationPayloadPlan.SelectFiles(2, Files.Where(n => n != omitted).ToArray()));
@@ -31,6 +33,6 @@ public sealed class InstallationPayloadPlanTests
     public void AdditionalAuthenticatedNativeLibrariesAreIncluded()
     {
         var plan = InstallationPayloadPlan.SelectFiles(2, [.. Files, "coreclr.dll", "clrjit.dll"]);
-        Assert.Equal(6, plan.Length); Assert.Contains("coreclr.dll", plan); Assert.Contains("clrjit.dll", plan);
+        Assert.Equal(7, plan.Length); Assert.Contains("coreclr.dll", plan); Assert.Contains("clrjit.dll", plan);
     }
 }

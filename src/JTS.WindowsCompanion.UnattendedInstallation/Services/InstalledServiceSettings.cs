@@ -11,8 +11,17 @@ internal static class InstalledServiceSettings
     internal static void Configure(InstallationServiceHandle service, InstalledServiceDefinition definition)
     {
         WriteString(service, 1, definition.Description);
-        WriteString(service, 6, "SeChangeNotifyPrivilege\0"); // Allocator adds final multi-string terminator.
-        Write(service, 5, 1u); // SERVICE_SID_TYPE_UNRESTRICTED, never a built-in service account.
+        if (definition.IsLocalSystem)
+        {
+            // Keep LocalSystem's full token privileges (SeTcbPrivilege / SeAssignPrimaryTokenPrivilege / SeIncreaseQuotaPrivilege)
+            // intact for cross-session child launching and WTSQueryUserToken; do not set required-privilege reduction or service SID.
+            Write(service, 5, 0u);
+        }
+        else
+        {
+            WriteString(service, 6, "SeChangeNotifyPrivilege\0"); // Allocator adds final multi-string terminator.
+            Write(service, 5, 1u); // SERVICE_SID_TYPE_UNRESTRICTED, never a built-in service account.
+        }
         Write(service, 3, 0u); Write(service, 4, 0u); Write(service, 12, 0u);
         using var empty = new InstallationScmBuffer(8);
         Marshal.WriteInt64(empty.Pointer, 0);
@@ -21,7 +30,7 @@ internal static class InstalledServiceSettings
         { Reboot = empty.Pointer, Command = empty.Pointer, Actions = empty.Pointer });
         // New services have no triggers. Removing an already-empty list returns INVALID_PARAMETER;
         // inspect it instead of suppressing that error or altering an unrelated registration.
-        Protect(service, definition.ControllerSid);
+        Protect(service, definition.ControllerSid, definition.ControllerRights);
     }
 
     internal static void SetStartType(InstallationServiceHandle service, uint start)
@@ -44,7 +53,7 @@ internal static class InstalledServiceSettings
         InstallationScmNative.Require(InstallationScmNative.ChangeOptional(service, kind, buffer.Pointer));
     }
 
-    private static void Protect(InstallationServiceHandle service, string? controller)
+    private static void Protect(InstallationServiceHandle service, string? controller, int controllerRights)
     {
         var owner = new SecurityIdentifier("S-1-5-32-544");
         var acl = new RawAcl(2, controller is null ? 2 : 3);
@@ -52,7 +61,11 @@ internal static class InstalledServiceSettings
             new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, mask, new SecurityIdentifier(sid), false, null));
         Allow("S-1-5-18", (int)InstallationScmNative.AllAccess);
         Allow(owner.Value, (int)InstallationScmNative.AllAccess);
-        if (controller is not null) Allow(controller, 0x00020035);
+        if (controller is not null)
+        {
+            if (controllerRights <= 0) throw new UnattendedInstallationException("INSTALL_SERVICE_ACL_FAILED");
+            Allow(controller, controllerRights);
+        }
         var ownerBytes = new byte[owner.BinaryLength]; owner.GetBinaryForm(ownerBytes, 0);
         var aclBytes = new byte[acl.BinaryLength]; acl.GetBinaryForm(aclBytes, 0);
         using var nativeOwner = new InstallationScmBuffer(ownerBytes.Length);

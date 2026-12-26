@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/JTS.WindowsCompanion.UnattendedSetup/RelayOriginInput.cs" Link="Setup/RelayOriginInput.cs" />
+    <Compile Include="../../src/JTS.WindowsCompanion.UnattendedSetup/LanDirectInput.cs" Link="Setup/LanDirectInput.cs" />
     <Compile Include="../../src/JTS.WindowsCompanion.UnattendedSetup/SetupFailure.cs" Link="Setup/SetupFailure.cs" />
     <Compile Include="../../src/JTS.WindowsCompanion.UnattendedSetup/SetupEntryArguments.cs" Link="Setup/SetupEntryArguments.cs" />
     <Compile Include="../../src/JTS.WindowsCompanion.UnattendedSetup/EnrollmentCodeInput.cs" Link="Setup/EnrollmentCodeInput.cs" />
@@ -18,5 +19,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2"><PrivateAssets>all</PrivateAssets></PackageReference>
     <ProjectReference Include="../../src/JTS.WindowsCompanion.UnattendedInstallation/JTS.WindowsCompanion.UnattendedInstallation.csproj" />
     <ProjectReference Include="../../src/JTS.WindowsCompanion.Enrollment/JTS.WindowsCompanion.Enrollment.csproj" />
+    <ProjectReference Include="../../src/JTS.WindowsCompanion.LanRelay/JTS.WindowsCompanion.LanRelay.csproj" />
   </ItemGroup>
 </Project>

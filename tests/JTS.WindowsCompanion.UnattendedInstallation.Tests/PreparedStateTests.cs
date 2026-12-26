@@ -16,7 +16,7 @@ public sealed class PreparedStateTests
     }
     [Theory]
     [InlineData("identity")] [InlineData("account")] [InlineData("enrollment")] [InlineData("state")]
-    [InlineData("before")] [InlineData("future")] [InlineData("missing-file")]
+    [InlineData("before")] [InlineData("future")] [InlineData("missing-file")] [InlineData("missing-desktop-grants")]
     [InlineData("corrupt-file")] [InlineData("extra-sidecar")] [InlineData("duplicate-file")]
     [InlineData("extra-field")] [InlineData("traversal")]
     public void ChangedOrForeignReadinessCannotPublish(string kind)
@@ -31,6 +31,15 @@ public sealed class PreparedStateTests
             case "before": root["preparedAt"] = f.Now.AddMinutes(-2); break;
             case "future": root["preparedAt"] = f.Now.AddSeconds(1); break;
             case "missing-file": File.Delete(Path.Combine(f.Directory, "jobs.sqlite")); break;
+            case "missing-desktop-grants":
+                File.Delete(Path.Combine(f.Directory, "desktop-grants.sqlite"));
+                var array = root["files"]!.AsArray();
+                for (var idx = array.Count - 1; idx >= 0; idx--)
+                {
+                    if (array[idx]?["name"]?.GetValue<string>() == "desktop-grants.sqlite")
+                        array.RemoveAt(idx);
+                }
+                break;
             case "corrupt-file": File.AppendAllText(Path.Combine(f.Directory, "identity.sealed"), "bad"); break;
             case "extra-sidecar": File.WriteAllText(Path.Combine(f.Directory, "jobs.sqlite-wal"), "pending"); break;
             case "duplicate-file": root["files"]![1]!["name"] = "identity.sealed"; break;
@@ -55,7 +64,7 @@ public sealed class PreparedStateTests
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var cert = new CertificateRequest("CN=fixture", key, HashAlgorithmName.SHA256).CreateSelfSigned(Now.AddDays(-1), Now.AddDays(30));
             var spki = key.ExportSubjectPublicKeyInfo(); Device = Convert.ToHexStringLower(SHA256.HashData(spki));
-            var files = new[] { "identity.sealed", "pairings.sqlite", "control-grants.sqlite", "jobs.sqlite" }.Select(name =>
+            var files = new[] { "identity.sealed", "pairings.sqlite", "control-grants.sqlite", "desktop-grants.sqlite", "jobs.sqlite" }.Select(name =>
             {
                 var bytes = RandomNumberGenerator.GetBytes(64); File.WriteAllBytes(Path.Combine(Directory, name), bytes);
                 return new { name, bytes = bytes.Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };

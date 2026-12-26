@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-ROLES = ("AuthorityService", "WorkerRunner", "AuthorityProvisioner", "UnattendedSetup")
+ROLES = ("AuthorityService", "WorkerRunner", "AuthorityProvisioner", "DesktopService", "UnattendedSetup")
 EXES = tuple(f"JTS.WindowsCompanion.{role}.exe" for role in ROLES)
 MANIFEST = "JTS.WindowsCompanion.release.json"
 # The SDK's Windows singlefilehost contains CoreCLR/JIT in the authenticated EXE.
@@ -52,7 +52,7 @@ def payload_files(root: Path, *, with_manifest: bool = False) -> list[Path]:
     names = [p.name for p in files]
     if not set(EXES).issubset(names) or not REQUIRED_NATIVE.issubset(names):
         raise ValueError("INCOMPLETE_MANAGED_NATIVE_PAYLOAD")
-    if not 5 <= len(files) <= 128 or len({n.casefold() for n in names}) != len(names):
+    if not 6 <= len(files) <= 128 or len({n.casefold() for n in names}) != len(names):
         raise ValueError("Invalid payload count or duplicate")
     for path in files:
         if path.is_symlink() or not path.is_file() or not portable_name(path.name):

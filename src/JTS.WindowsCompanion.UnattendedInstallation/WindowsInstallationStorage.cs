@@ -6,11 +6,60 @@ using System.Security.Cryptography;
 
 namespace JTS.WindowsCompanion.UnattendedInstallation;
 
+internal static class InstallationPublishedContract
+{
+    internal const string AdminAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    internal const string ReadAcl = AdminAcl + "(A;OICI;0x1200a9;;;AU)";
+    internal const string InteractiveModifyAce = "(A;OICI;0x1301bf;;;IU)";
+    internal const string DefaultDesktopBrokerPipe = "JTSCompanionDesktopBroker25";
+
+    internal static string BuildSharedDirectorySddl(string authoritySid, string workerSid)
+        => AdminAcl + $"(A;OICI;FA;;;{authoritySid})(A;OICI;FA;;;{workerSid})" + InteractiveModifyAce;
+
+    internal static byte[] SerializeAuthorityConfiguration(InstallSnapshot snapshot, string programDirectory)
+    {
+        snapshot.Validate();
+        if (snapshot.Authority is null || snapshot.Worker is null || snapshot.DeviceId is null)
+            throw new UnattendedInstallationException("INSTALL_JOURNAL_INVALID");
+
+        object? lanDirect = snapshot.LanDirect is null
+            ? null
+            : new
+            {
+                enabled = snapshot.LanDirect.Enabled,
+                bindAddress = snapshot.LanDirect.BindAddress,
+                port = snapshot.LanDirect.Port,
+                allowPublicInterfaces = snapshot.LanDirect.AllowPublicInterfaces,
+                admittedControllerSpkis = snapshot.LanDirect.AdmittedControllerSpkis,
+            };
+
+        var config = new
+        {
+            schemaVersion = 2,
+            enabled = true,
+            enrollmentId = snapshot.EnrollmentId.ToString("D"),
+            deviceId = snapshot.DeviceId,
+            authoritySid = snapshot.Authority.Sid,
+            relayOrigin = snapshot.RelayOrigin,
+            worker = new
+            {
+                accountName = @".\" + snapshot.Worker.Name,
+                accountSid = snapshot.Worker.Sid,
+                executablePath = Path.Combine(programDirectory, "JTS.WindowsCompanion.WorkerRunner.exe"),
+            },
+            desktopBrokerPipe = DefaultDesktopBrokerPipe,
+            lanDirect,
+        };
+
+        return JsonSerializer.SerializeToUtf8Bytes(config);
+    }
+}
+
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsInstallationStorage : IDisposable
 {
-    private const string AdminAcl = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-    private const string ReadAcl = AdminAcl + "(A;OICI;0x1200a9;;;AU)";
+    private const string AdminAcl = InstallationPublishedContract.AdminAcl;
+    private const string ReadAcl = InstallationPublishedContract.ReadAcl;
     internal string Root { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "JTS Terminal", "Companion25");
     internal string ProgramDirectory { get; }
     internal string Stage { get; }
@@ -58,12 +107,9 @@ internal sealed class WindowsInstallationStorage : IDisposable
     internal void Publish(InstallSnapshot snapshot)
     {
         RequireAbsent(Live); InstallJournal.RejectLinks(State);
-        var config = new { schemaVersion = 1, enabled = true, enrollmentId = snapshot.EnrollmentId, deviceId = snapshot.DeviceId,
-            authoritySid = snapshot.Authority!.Sid, relayOrigin = snapshot.RelayOrigin,
-            worker = new { accountName = @".\" + snapshot.Worker!.Name, accountSid = snapshot.Worker.Sid,
-                executablePath = Path.Combine(ProgramDirectory, "JTS.WindowsCompanion.WorkerRunner.exe") } };
-        WriteNew(Path.Combine(State, "authority.json"), JsonSerializer.SerializeToUtf8Bytes(config));
-        CreateNew(Path.Combine(Root, "shared"), AdminAcl + $"(A;OICI;FA;;;{snapshot.Authority.Sid})(A;OICI;FA;;;{snapshot.Worker.Sid})");
+        var configBytes = InstallationPublishedContract.SerializeAuthorityConfiguration(snapshot, ProgramDirectory);
+        WriteNew(Path.Combine(State, "authority.json"), configBytes);
+        CreateNew(Path.Combine(Root, "shared"), InstallationPublishedContract.BuildSharedDirectorySddl(snapshot.Authority!.Sid, snapshot.Worker!.Sid));
         Directory.Move(State, Live); _published = true;
     }
     internal void RetainFailedFiles()

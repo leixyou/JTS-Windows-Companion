@@ -21,12 +21,17 @@ class CompanionNextPackageTests(unittest.TestCase):
             (self.payload / name).write_bytes(name.encode())
 
     def test_closed_inventory(self):
-        self.assertEqual(len(payload_files(self.payload)), 5)
+        self.assertIn("JTS.WindowsCompanion.DesktopService.exe", EXES)
+        self.assertEqual(len(payload_files(self.payload)), 6)
 
     def test_required_native_and_exe_must_exist(self):
-        (self.payload / "e_sqlite3.dll").unlink()
-        with self.assertRaises(ValueError):
-            payload_files(self.payload)
+        for required_name in ("e_sqlite3.dll", "JTS.WindowsCompanion.DesktopService.exe"):
+            target = self.payload / required_name
+            saved = target.read_bytes()
+            target.unlink()
+            with self.assertRaises(ValueError):
+                payload_files(self.payload)
+            target.write_bytes(saved)
 
     def test_extra_role_script_and_private_key_are_rejected(self):
         for name in ("extra.exe", "script.ps1", "private.pem", "config.json", "CON.dll"):
@@ -65,7 +70,8 @@ class CompanionNextPackageTests(unittest.TestCase):
         generated = self.root / "generated"
         write_resources(self.payload, generated)
         table = (generated / "payload_table.h").read_text()
-        self.assertEqual(table.count("ULL"), 6)
+        self.assertEqual(table.count("ULL"), 7)
+        self.assertIn("JTS.WindowsCompanion.DesktopService.exe", table)
         self.assertIn(MANIFEST, table)
         self.assertNotIn(str(self.root), table)
         self.assertNotIn("private", table.lower())
@@ -100,6 +106,8 @@ class CompanionNextPackageTests(unittest.TestCase):
         self.assertIn("<IncludeNativeLibrariesForSelfExtract>false", text)
         self.assertIn("<IncludeAllContentForSelfExtract>false", text)
         self.assertIn("packaging/next-locks/$(MSBuildProjectName).lock.json", text)
+        self.assertIn('<FrameworkReference Update="Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="10.0.12" />', text)
+        self.assertIn('<FrameworkReference Update="Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="10.0.12" />', text)
 
 
 if __name__ == "__main__":

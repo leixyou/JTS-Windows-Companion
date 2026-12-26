@@ -33,26 +33,44 @@ internal static class InstalledServiceInspection
             || configuration.String(config.DisplayName) != expected.DisplayName
             || configuration.String(config.LoadGroup).Length != 0 || configuration.MultiString(config.Dependencies).Length != 0)
             throw Rejected();
-        var sid = ((SecurityIdentifier)new NTAccount(Environment.MachineName, expected.AccountName[2..]).Translate(typeof(SecurityIdentifier))).Value;
-        if (sid != expected.AccountSid) throw Rejected();
+        if (expected.IsLocalSystem)
+        {
+            var localSystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null).Value;
+            if (!string.Equals(localSystemSid, expected.AccountSid, StringComparison.Ordinal)) throw Rejected();
+        }
+        else
+        {
+            if (!expected.AccountName.StartsWith(@".\", StringComparison.Ordinal) || expected.AccountName.Length < 3) throw Rejected();
+            var sid = ((SecurityIdentifier)new NTAccount(Environment.MachineName, expected.AccountName[2..]).Translate(typeof(SecurityIdentifier))).Value;
+            if (sid != expected.AccountSid) throw Rejected();
+        }
         using var description = Query(service, 1);
         if (description.String(description.Read<IntPtr>()) != expected.Description) throw Rejected();
         using var privileges = Query(service, 6);
-        if (privileges.MultiString(privileges.Read<IntPtr>()) is not ["SeChangeNotifyPrivilege"]) throw Rejected();
+        var requiredPrivileges = privileges.MultiString(privileges.Read<IntPtr>());
+        if (expected.IsLocalSystem)
+        {
+            if (requiredPrivileges.Length != 0) throw Rejected();
+        }
+        else if (requiredPrivileges is not ["SeChangeNotifyPrivilege"])
+        {
+            throw Rejected();
+        }
         using var recovery = Query(service, 2);
         var actions = recovery.Read<InstallationScmNative.FailureActions>();
         if (actions.Count != 0 || recovery.String(actions.Reboot).Length != 0 || recovery.String(actions.Command).Length != 0)
             throw Rejected();
-        foreach (var setting in new[] { (3, 0u), (4, 0u), (5, 1u), (8, 0u), (12, 0u) })
+        var expectedSidType = expected.IsLocalSystem ? 0u : 1u;
+        foreach (var setting in new[] { (3, 0u), (4, 0u), (5, expectedSidType), (8, 0u), (12, 0u) })
         {
             using var data = Query(service, setting.Item1);
             if (data.Read<uint>() != setting.Item2) throw Rejected();
         }
         using var security = Query(service, -1);
-        ValidateSecurity(security, expected.ControllerSid);
+        ValidateSecurity(security, expected.ControllerSid, expected.ControllerRights);
     }
 
-    private static void ValidateSecurity(InstallationScmBuffer buffer, string? controller)
+    private static void ValidateSecurity(InstallationScmBuffer buffer, string? controller, int controllerRights)
     {
         var bytes = new byte[buffer.Length]; Marshal.Copy(buffer.Pointer, bytes, 0, bytes.Length);
         var descriptor = new RawSecurityDescriptor(bytes, 0);
@@ -60,7 +78,11 @@ internal static class InstalledServiceInspection
             || (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) throw Rejected();
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         { ["S-1-5-18"] = (int)InstallationScmNative.AllAccess, ["S-1-5-32-544"] = (int)InstallationScmNative.AllAccess };
-        if (controller is not null) expected.Add(controller, 0x00020035);
+        if (controller is not null)
+        {
+            if (controllerRights <= 0) throw Rejected();
+            expected.Add(controller, controllerRights);
+        }
         foreach (var entry in descriptor.DiscretionaryAcl)
         {
             if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier != AceQualifier.AccessAllowed

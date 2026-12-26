@@ -28,10 +28,14 @@ internal sealed class WindowsInstalledServices : IDisposable
             var definitions = InstalledServiceDefinition.Create(authority, worker, programDirectory, enrollmentId);
             using var authorityProgram = WindowsServiceProgramTrust.Open(definitions.Authority.Executable, CompanionServiceProgram.Authority);
             using var workerProgram = WindowsServiceProgramTrust.Open(definitions.Worker.Executable, CompanionServiceProgram.Worker);
+            using var desktopProgram = WindowsServiceProgramTrust.Open(definitions.Desktop.Executable, CompanionServiceProgram.Desktop);
             using var manager = InstallationScmNative.OpenManager(null, null, 3); // CONNECT | CREATE_SERVICE.
             InstallationScmNative.Require(!manager.IsInvalid);
-            RequireAbsent(manager, definitions.Authority.Name); RequireAbsent(manager, definitions.Worker.Name);
+            RequireAbsent(manager, definitions.Authority.Name);
+            RequireAbsent(manager, definitions.Worker.Name);
+            RequireAbsent(manager, definitions.Desktop.Name);
             Create(manager, definitions.Worker, workerPassword);
+            Create(manager, definitions.Desktop, null);
             Create(manager, definitions.Authority, authorityPassword);
             foreach (var service in _created)
             {
@@ -60,28 +64,45 @@ internal sealed class WindowsInstalledServices : IDisposable
                 InstalledServiceInspection.RequireStoppedDisabled(service.Handle);
             }
             var worker = _created.Single(s => s.Definition.Name == InstalledServiceDefinition.WorkerName);
+            var desktop = _created.Single(s => s.Definition.Name == InstalledServiceDefinition.DesktopName);
             var authority = _created.Single(s => s.Definition.Name == InstalledServiceDefinition.AuthorityName);
             InstalledServiceSettings.SetStartType(worker.Handle, worker.Definition.ActiveStartType);
+            InstalledServiceSettings.SetStartType(desktop.Handle, desktop.Definition.ActiveStartType);
             InstalledServiceSettings.SetStartType(authority.Handle, authority.Definition.ActiveStartType);
             InstalledServiceInspection.Validate(worker.Handle, worker.Definition, 3);
+            InstalledServiceInspection.Validate(desktop.Handle, desktop.Definition, 2);
             InstalledServiceInspection.Validate(authority.Handle, authority.Definition, 2);
             cancellationToken.ThrowIfCancellationRequested();
-            // StartService is a synchronous SCM RPC. Observe its actual completion; cancellation must
-            // not discard a still-live start operation or imply that a service was never started.
-            var started = await Task.Run(() => InstallationScmNative.StartService(authority.Handle, 0, IntPtr.Zero)).ConfigureAwait(false);
-            if (!started) throw new UnattendedInstallationException("INSTALL_AUTHORITY_START_FAILED_PRESERVE_STATE");
-            var timer = Stopwatch.StartNew();
-            while (timer.Elapsed < TimeSpan.FromSeconds(35))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var state = InstalledServiceInspection.State(authority.Handle);
-                if (state.State == 4 && state.Pid != 0) return; // Local SCM Running, not remote pairing/online acceptance.
-                if (state.State != 2) throw new UnattendedInstallationException("INSTALL_AUTHORITY_STOPPED_PRESERVE_STATE");
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
-            }
-            throw new UnattendedInstallationException("INSTALL_AUTHORITY_START_TIMEOUT_PRESERVE_STATE");
+            // Start JTSCompanionDesktop25 first so its protected broker pipe is ready before Authority starts.
+            await StartAndObserveRunningAsync(desktop.Handle, "DESKTOP", cancellationToken).ConfigureAwait(false);
+            await StartAndObserveRunningAsync(authority.Handle, "AUTHORITY", cancellationToken).ConfigureAwait(false);
+            var desktopAfter = InstalledServiceInspection.State(desktop.Handle);
+            if (desktopAfter.State != 4 || desktopAfter.Pid == 0)
+                throw new UnattendedInstallationException("INSTALL_DESKTOP_STOPPED_PRESERVE_STATE");
         }
         finally { _operations.Release(); }
+    }
+
+    private static async Task StartAndObserveRunningAsync(
+        InstallationServiceHandle handle,
+        string roleToken,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // StartService is a synchronous SCM RPC. Observe its actual completion; cancellation must
+        // not discard a still-live start operation or imply that a service was never started.
+        var started = await Task.Run(() => InstallationScmNative.StartService(handle, 0, IntPtr.Zero)).ConfigureAwait(false);
+        if (!started) throw new UnattendedInstallationException($"INSTALL_{roleToken}_START_FAILED_PRESERVE_STATE");
+        var timer = Stopwatch.StartNew();
+        while (timer.Elapsed < TimeSpan.FromSeconds(35))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var state = InstalledServiceInspection.State(handle);
+            if (state.State == 4 && state.Pid != 0) return; // Local SCM Running, not remote pairing/online acceptance.
+            if (state.State != 2) throw new UnattendedInstallationException($"INSTALL_{roleToken}_STOPPED_PRESERVE_STATE");
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+        throw new UnattendedInstallationException($"INSTALL_{roleToken}_START_TIMEOUT_PRESERVE_STATE");
     }
 
     internal void RollbackNeverActivated()
@@ -108,11 +129,13 @@ internal sealed class WindowsInstalledServices : IDisposable
         finally { _operations.Release(); }
     }
 
-    private void Create(InstallationServiceHandle manager, InstalledServiceDefinition definition, AccountPassword password)
+    private void Create(InstallationServiceHandle manager, InstalledServiceDefinition definition, AccountPassword? password)
     {
+        if (definition.IsLocalSystem != (password is null))
+            throw new UnattendedInstallationException("INSTALL_SERVICE_BINDING_REJECTED");
         var handle = InstallationScmNative.CreateService(manager, definition.Name, definition.DisplayName,
             InstallationScmNative.AllAccess, 0x10, 4, 1, definition.Command, null, IntPtr.Zero, null,
-            definition.AccountName, password.Pointer);
+            definition.AccountName, password?.Pointer ?? IntPtr.Zero);
         if (handle.IsInvalid) { handle.Dispose(); throw new UnattendedInstallationException("INSTALL_SERVICE_CREATE_ONLY_FAILED"); }
         _created.Add(new(handle, definition)); // Capture ownership before any subsequent configuration can fail.
         GC.KeepAlive(password);
