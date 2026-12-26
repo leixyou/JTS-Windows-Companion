@@ -17,6 +17,8 @@ internal static class InstallationScmNative
     }
     [StructLayout(LayoutKind.Sequential)] internal struct Status
     { internal uint Type, State, Accepted, Win32Exit, ServiceExit, Checkpoint, WaitHint, Pid, Flags; }
+    [StructLayout(LayoutKind.Sequential)] internal struct ServiceStatus
+    { internal uint Type, State, Accepted, Win32Exit, ServiceExit, Checkpoint, WaitHint; }
     [StructLayout(LayoutKind.Sequential)] internal struct FailureActions
     { internal uint Reset; internal IntPtr Reboot, Command; internal uint Count; internal IntPtr Actions; }
     [DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -46,6 +48,8 @@ internal static class InstallationScmNative
     internal static extern bool QueryServiceStatusEx(InstallationServiceHandle service, int kind, out Status status, int size, out int needed);
     [DllImport("advapi32.dll", EntryPoint = "StartServiceW", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool StartService(InstallationServiceHandle service, int count, IntPtr arguments);
+    [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ControlService(InstallationServiceHandle service, uint control, out ServiceStatus status);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DeleteService(InstallationServiceHandle service);
     [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)]

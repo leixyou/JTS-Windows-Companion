@@ -56,14 +56,16 @@ internal static class WindowsAuthorityRuntime
                     return new WindowsWorkerJobExecutor(config.Worker.AccountSid, new WindowsScmWorkerLauncher(config.Worker));
                 },
                 ownedResources: resources,
-                createManagementLoop: (enrollment, onStatusQueried, onBeforeEnroll, onAfterRevoke) =>
+                createDirectManagementLoop: (enrollment, onStatusQueried, onBeforeEnroll, onAfterRevoke, direct) =>
                 {
+                    // The pipe stays restricted to the authority account and elevated interactive administrators.
                     var management = new WindowsEnrollmentManagementServer(
                         account,
                         enrollment,
                         onStatusQueried,
                         onBeforeEnroll,
-                        onAfterRevoke);
+                        onAfterRevoke,
+                        direct);
                     return management.RunAsync;
                 },
                 stop: stop);

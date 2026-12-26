@@ -4,7 +4,7 @@
 
 JTS Windows Companion brings a Windows machine into the [JTS Terminal](https://github.com/leixyou/JTS-Terminal-2.0) workspace. AI clients use one terminal to request remote commands, file operations and semantic Windows UI Automation, with structured results returned to the same workflow. Companion executes authorized operations on Windows and keeps device identity, capability grants and Windows account boundaries in force.
 
-For a directly reachable machine, the current-user Agent communicates through the RDP dynamic virtual channel, including over a LAN. For unattended or RDP-free operation (including Windows Home), the 2.5 relay/authority stack adds non-RDP **Companion desktop** (`desktop-v1`: H.264 viewport streaming, independent JPEG `observe` snapshots, lock-screen/UAC capture, and interactive-user UI Automation/commands/files) over either the independently deployable [JTS Relay](https://github.com/leixyou/JTS-Relay) or an optional embedded **LAN Direct Mode** (`https://<LAN-IP>:8443`) requiring explicit user firewall authorization.
+For a directly reachable machine, the current-user Agent communicates through the RDP dynamic virtual channel, including over a LAN. For unattended or RDP-free operation (including Windows Home), the 2.5 relay/authority stack adds non-RDP **Companion desktop** (`desktop-v1`: H.264 viewport streaming, independent JPEG `observe` snapshots, lock-screen/UAC capture, and interactive-user UI Automation/commands/files) over either the independently deployable [JTS Relay](https://github.com/leixyou/JTS-Relay) or an optional native **LAN Direct Mode** (`direct://<LAN-IP>:49872`, `jts-direct-v1` / `jtswin://pair/...`) requiring explicit user firewall authorization.
 
 **Status: developer preview.** This source snapshot includes the current-user RDP Companion and the newer outbound relay endpoint. Portable tests and cross-compilation do not certify installation, unattended boot, Windows account isolation, UI Automation, or a real Windows RDP/NLA session. Release acceptance for the new relay route remains open. No installer or production signing key is included.
 
@@ -17,7 +17,7 @@ For a directly reachable machine, the current-user Agent communicates through th
 | Worker | Executes authorized commands under a separate, restricted Windows account. |
 | File lane | Transfers bounded, hash-verified chunks within a configured shared root. |
 | Companion desktop (`desktop-v1`) | `LocalSystem` Desktop Broker (`JTSCompanionDesktop25`) supervising per-session H.264/JPEG capture & input hosts (`Default` / `Winlogon` / `Secure` UAC) plus `WTSQueryUserToken` interactive-user UIA, command, and shared-file operations without RDP 3389. |
-| LAN Direct self-relay (optional) | Embedded `https://<LAN-IP>:8443` listener with private-subnet filtering, 3-layer LAN authentication, and mandatory user-authorized `Private` `LocalSubnet` firewall rule. |
+| LAN Direct server (optional) | Native raw-TCP `direct://<LAN-IP>:49872` (`jts-direct-v1` / `jts-direct-enroll-v1`) listener with private-subnet filtering, Windows-minted `jtswin://pair/...` pairing + local operator approval, and mandatory user-authorized `Private` `LocalSubnet` firewall rule. |
 | RDP lane | Bridges the authenticated tunnel to the Windows RDP listener at `127.0.0.1:3389`. |
 | Setup and native bootstrap | Install authenticated release payloads. The current-user and unattended installers have separate installation boundaries. |
 
@@ -66,7 +66,7 @@ The current-user publisher is `scripts/build-current-user-setup.ps1`. The unatte
 4. Admit the exported Mac and Windows public identities on your relay, then import the Windows enrollment bundle in JTS Terminal. Private device keys remain on their own endpoint.
 5. Verify an actual command, file round trip and RDP session before using the route for unattended administration. Semantic UIA requires the interactive Agent's separate DVC authorization.
 
-The unattended preview implements first installation. Upgrade, uninstall and automated recovery for that route are not supplied. The installer does not automatically enable a Windows RDP listener, firewall rule or account logon policy. See [the exact relay installation and lane contract](docs/RELAY_ENDPOINT_INSTALLATION.md) before deploying it.
+The unattended installer supports first installation as well as in-place upgrade/reconfiguration of an existing 2.5 installation (including migrating legacy `:8443` LAN Direct installs to native `:49872` `jts-direct-v1` while preserving device identity and local accounts). Automated uninstallation is not supplied. The installer does not automatically enable a Windows RDP listener, silent firewall rule or account logon policy. See [the exact relay installation and lane contract](docs/RELAY_ENDPOINT_INSTALLATION.md) and [LAN Direct Mode](docs/LAN_DIRECT_MODE.md) before deploying it.
 
 ## Documentation
 

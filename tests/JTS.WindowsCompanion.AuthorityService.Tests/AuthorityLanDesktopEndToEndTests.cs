@@ -97,7 +97,8 @@ public sealed class AuthorityLanDesktopEndToEndTests : IDisposable
                     onRevoke);
                 return null;
             },
-            stop: runtimeStop.Token);
+            stop: runtimeStop.Token,
+            lanTransport: AuthorityLanTransport.LegacyRelayEmulation);
 
         Assert.NotNull(runtime.LanRelay);
         // 0 active pairings at startup -> initial 15-minute pairing window is open automatically!
@@ -587,7 +588,8 @@ public sealed class AuthorityLanDesktopEndToEndTests : IDisposable
             protector: protector,
             checkPath: _ => { },
             createExecutor: () => new NoOpJobExecutor(),
-            stop: runtimeStop.Token);
+            stop: runtimeStop.Token,
+            lanTransport: AuthorityLanTransport.LegacyRelayEmulation);
 
         var runTask = runtime.RunAsync(runtimeStop.Token);
         try

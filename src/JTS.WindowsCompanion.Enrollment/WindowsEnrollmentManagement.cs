@@ -138,9 +138,20 @@ public sealed class WindowsEnrollmentManagementServer(
         EnrollmentManagementStatus status;
         if (invitationId is { } named)
         {
-            try { status = await coordinator.RevokeAsync(named, token).ConfigureAwait(false); }
+            try
+            {
+                status = await coordinator.RevokeAsync(named, token).ConfigureAwait(false);
+                if (direct is not null)
+                    await direct.RevokeAllAsync(token).ConfigureAwait(false);
+            }
             catch (EnrollmentException error) when (direct is not null && error.Code == "ENROLLMENT_NOT_FOUND")
-            { status = await coordinator.StatusAsync(token).ConfigureAwait(false); }
+            {
+                var before = await direct.StatusAsync(token).ConfigureAwait(false);
+                if (!before.IsBound && !before.HasPendingRequest && before.InvitationId != named)
+                    throw;
+                await direct.RevokeAllAsync(token).ConfigureAwait(false);
+                status = await coordinator.StatusAsync(token).ConfigureAwait(false);
+            }
         }
         else
         {
@@ -149,9 +160,9 @@ public sealed class WindowsEnrollmentManagementServer(
                 status = await coordinator.RevokeAsync(latest, token).ConfigureAwait(false);
             else if (direct is null)
                 throw new EnrollmentException("ENROLLMENT_NOT_FOUND");
+            if (direct is not null)
+                await direct.RevokeAllAsync(token).ConfigureAwait(false);
         }
-        if (direct is not null)
-            await direct.RevokeAllAsync(token).ConfigureAwait(false);
         onAfterRevoke?.Invoke();
         return status;
     }
