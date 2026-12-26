@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "enabled": false,
   "enrollmentId": "00000000-0000-0000-0000-000000000000",
   "deviceId": "replace-with-confirmed-device-id",
@@ -9,5 +9,13 @@
     "accountName": ".\\JTSWorker25",
     "accountSid": "replace-with-separate-worker-account-sid",
     "executablePath": "C:\\Program Files\\JTS Terminal\\JTS.WindowsCompanion.WorkerRunner.exe"
+  },
+  "desktopBrokerPipe": "JTSCompanionDesktopBroker25",
+  "lanDirect": {
+    "enabled": false,
+    "bindAddress": "0.0.0.0",
+    "port": 8443,
+    "allowPublicInterfaces": false,
+    "admittedControllerSpkis": []
   }
 }

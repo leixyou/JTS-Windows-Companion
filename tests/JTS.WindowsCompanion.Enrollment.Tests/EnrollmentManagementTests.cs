@@ -58,4 +58,42 @@ public sealed class EnrollmentManagementTests
         using var input = new MemoryStream([0x7f, 0xff, 0xff, 0xff]);
         await Assert.ThrowsAsync<EnrollmentException>(() => EnrollmentManagementWire.ReadAsync(input, default));
     }
+
+    [WindowsEnrollmentFact]
+    public async Task ManagementServerDispatchInvokesLanPairingWindowAndPromotionCallbacks()
+    {
+        using var f = new EnrollmentFixture();
+        var events = new List<string>();
+        var rejectPromotion = false;
+        var server = new WindowsEnrollmentManagementServer(
+            "S-1-5-21-111-222-333-1001",
+            f.Coordinator,
+            onStatusQueried: () => events.Add("status-hook"),
+            onBeforeEnroll: code =>
+            {
+                events.Add("enroll-hook:" + code);
+                if (rejectPromotion)
+                    throw new EnrollmentException("LAN_QUARANTINE_SIGNATURE_INVALID");
+            },
+            onAfterRevoke: () => events.Add("revoke-hook"));
+
+        var initial = await server.DispatchAsync("status");
+        Assert.Equal("idle", initial.State);
+        Assert.Equal(["status-hook"], events);
+
+        rejectPromotion = true;
+        var rejected = await Assert.ThrowsAsync<EnrollmentException>(
+            () => server.DispatchAsync("enroll", code: f.Code));
+        Assert.Equal("LAN_QUARANTINE_SIGNATURE_INVALID", rejected.Code);
+        Assert.Equal("idle", (await f.Coordinator.StatusAsync()).State);
+
+        rejectPromotion = false;
+        var enrolled = await server.DispatchAsync("enroll", code: f.Code);
+        Assert.Equal("pending", enrolled.State);
+        Assert.NotNull(enrolled.InvitationId);
+
+        var revoked = await server.DispatchAsync("revoke", invitationId: enrolled.InvitationId);
+        Assert.Equal("cancelled", revoked.State);
+        Assert.Equal("revoke-hook", events[^1]);
+    }
 }

@@ -19,16 +19,23 @@ public sealed class DelegatedProvisioningTests
         f.State().Create(f.Paths, intent, bytes);
         using var ready = JsonDocument.Parse(File.ReadAllBytes(f.Paths.FilePath("ready.json")));
         var windows = ready.RootElement.GetProperty("identity").GetProperty("DeviceId").GetString()!;
-        Assert.Equal(5, ready.RootElement.GetProperty("files").GetArrayLength());
+        Assert.Equal(6, ready.RootElement.GetProperty("files").GetArrayLength());
+        var fileNames = ready.RootElement.GetProperty("files").EnumerateArray().Select(e => e.GetProperty("name").GetString()!).ToArray();
+        Assert.Equal(["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "desktop-grants.sqlite", "jobs.sqlite", "delegation-receipt.json"], fileNames);
         f.Clock.Now = f.Clock.Now.AddHours(1);
         using (var pairings = new DurableRelayPairingStore(f.Paths.FilePath("pairings.sqlite"), windows, f.Protector, clock: f.Clock))
         using (var grants = new DurableControlGrantStore(f.Paths.FilePath("control-grants.sqlite"), f.Protector, clock: f.Clock))
+        using (var desktopGrants = new DurableDesktopGrantStore(f.Paths.FilePath("desktop-grants.sqlite"), f.Protector, clock: f.Clock))
         {
             var policy = await pairings.FindAsync(request.controllerDeviceID); Assert.NotNull(policy);
             Assert.Equal(allowTls12 ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13, policy.TlsPolicy);
             Assert.Equal(request.fileGrantID, Assert.Single(policy.GrantsFor(RelayLane.File)));
             Assert.Equal(request.rdpGrantID, Assert.Single(policy.GrantsFor(RelayLane.Rdp)));
-            Assert.NotNull(await grants.FindAsync(request.controllerDeviceID, request.grantID, default));
+            var approvedGrant = await grants.FindAsync(request.controllerDeviceID, request.grantID, default);
+            Assert.NotNull(approvedGrant);
+            Assert.Equal(6, approvedGrant!.Operations.Count);
+            Assert.Contains(ControlOperation.AuthorizeDesktop, approvedGrant.Operations);
+            Assert.Empty(desktopGrants.ListLocally());
             await pairings.RevokeAsync(request.controllerDeviceID, request.pairingID);
         }
         using var reopened = new DurableRelayPairingStore(f.Paths.FilePath("pairings.sqlite"), windows, f.Protector, clock: f.Clock);

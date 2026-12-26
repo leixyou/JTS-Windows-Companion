@@ -22,6 +22,8 @@ public sealed class StagingTests
         Assert.Equal(ProvisioningFixture.Worker, root.GetProperty("workerSid").GetString());
         Assert.False(Directory.Exists(f.Paths.Live)); Assert.False(File.Exists(f.Paths.FilePath("authority.json")));
         Assert.False(File.Exists(f.Paths.FilePath("ready.pending.json")));
+        var fileNames = root.GetProperty("files").EnumerateArray().Select(e => e.GetProperty("name").GetString()!).ToArray();
+        Assert.Equal(["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "desktop-grants.sqlite", "jobs.sqlite"], fileNames);
         foreach (var file in root.GetProperty("files").EnumerateArray())
         {
             var bytes = File.ReadAllBytes(f.Paths.FilePath(file.GetProperty("name").GetString()!));
@@ -31,8 +33,9 @@ public sealed class StagingTests
         using var identity = f.Open(f.Paths.FilePath("identity.sealed"), f.Intent, device);
         using var pairings = new DurableRelayPairingStore(f.Paths.FilePath("pairings.sqlite"), device, f.Protector);
         using var grants = new DurableControlGrantStore(f.Paths.FilePath("control-grants.sqlite"), f.Protector);
+        using var desktopGrants = new DurableDesktopGrantStore(f.Paths.FilePath("desktop-grants.sqlite"), f.Protector);
         using var jobs = new DurableJobStore(f.Paths.FilePath("jobs.sqlite"), f.Protector);
-        Assert.Empty(pairings.ListLocally()); Assert.Empty(grants.ListLocally()); Assert.Null(jobs.GetRecoveryRequirement());
+        Assert.Empty(pairings.ListLocally()); Assert.Empty(grants.ListLocally()); Assert.Empty(desktopGrants.ListLocally()); Assert.Null(jobs.GetRecoveryRequirement());
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = f.Paths.FilePath("jobs.sqlite"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         db.Open(); using var command = db.CreateCommand(); command.CommandText = "SELECT count(*) FROM jobs;";
         Assert.Equal(0L, command.ExecuteScalar());
@@ -86,7 +89,7 @@ public sealed class StagingTests
     }
     [Theory]
     [InlineData("identity.sealed")] [InlineData("pairings.sqlite")] [InlineData("control-grants.sqlite")]
-    [InlineData("jobs.sqlite")] [InlineData("ready.pending.json")] [InlineData("ready.json")]
+    [InlineData("desktop-grants.sqlite")] [InlineData("jobs.sqlite")] [InlineData("ready.pending.json")] [InlineData("ready.json")]
     public void AccessFailureAtEachBoundaryCannotPublishReady(string name)
     {
         using var f = new ProvisioningFixture();

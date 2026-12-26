@@ -143,30 +143,114 @@ public sealed class CliAndSecurityContractTests
     public void DesktopAuthorityConfig_SupportsSchemaV1AndV2AndRejectsMalformedOrDuplicateKeys()
     {
         const string ValidSid = "S-1-5-21-100000001-200000002-300000003-1002";
+        const string WorkerSid = "S-1-5-21-100000001-200000002-300000003-1003";
+        const string EnrollmentId = "11111111-2222-3333-4444-555555555555";
+        var deviceId = new string('a', 64);
 
-        var v1 = Encoding.UTF8.GetBytes(
-            $$"""{"schemaVersion":1,"enabled":true,"authoritySid":"{{ValidSid}}"}""");
+        using var controllerKey = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var controllerSpki = Convert.ToBase64String(controllerKey.ExportSubjectPublicKeyInfo());
+
+        var v1Json = $$"""
+            {
+              "schemaVersion": 1,
+              "enabled": true,
+              "enrollmentId": "{{EnrollmentId}}",
+              "deviceId": "{{deviceId}}",
+              "authoritySid": "{{ValidSid}}",
+              "relayOrigin": "https://relay.example:8443/",
+              "worker": {
+                "accountName": ".\\JTSWorker25",
+                "accountSid": "{{WorkerSid}}",
+                "executablePath": "C:\\Program Files\\JTS Terminal\\JTS.WindowsCompanion.WorkerRunner.exe"
+              }
+            }
+            """;
+        var v1 = Encoding.UTF8.GetBytes(v1Json);
         var parsedV1 = DesktopAuthorityConfig.Parse(v1);
+        Assert.Equal(1, parsedV1.SchemaVersion);
         Assert.Equal(ValidSid, parsedV1.AuthoritySid);
         Assert.Equal("JTSCompanionDesktopBroker25", parsedV1.DesktopServicePipeName);
+        Assert.Equal("JTSCompanionDesktopBroker25", parsedV1.DesktopBrokerPipe);
+        Assert.Null(parsedV1.LanDirect);
 
-        var v2 = Encoding.UTF8.GetBytes(
-            $$$"""{"schemaVersion":2,"enabled":true,"authoritySid":"{{{ValidSid}}}","desktopServicePipe":"JTSCompanionDesktopBroker25Custom","lanDirect":{"enabled":true,"port":8443}}""");
-        var parsedV2 = DesktopAuthorityConfig.Parse(v2);
+        var v2NullLanJson = $$"""
+            {
+              "schemaVersion": 2,
+              "enabled": true,
+              "enrollmentId": "{{EnrollmentId}}",
+              "deviceId": "{{deviceId}}",
+              "authoritySid": "{{ValidSid}}",
+              "relayOrigin": "https://relay.example:8443/",
+              "worker": {
+                "accountName": ".\\JTSWorker25",
+                "accountSid": "{{WorkerSid}}",
+                "executablePath": "C:\\Program Files\\JTS Terminal\\JTS.WindowsCompanion.WorkerRunner.exe"
+              },
+              "desktopBrokerPipe": "JTSCompanionDesktopBroker25Custom",
+              "lanDirect": null
+            }
+            """;
+        var parsedV2Null = DesktopAuthorityConfig.Parse(Encoding.UTF8.GetBytes(v2NullLanJson));
+        Assert.Equal(2, parsedV2Null.SchemaVersion);
+        Assert.Equal(ValidSid, parsedV2Null.AuthoritySid);
+        Assert.Equal("JTSCompanionDesktopBroker25Custom", parsedV2Null.DesktopServicePipeName);
+        Assert.Null(parsedV2Null.LanDirect);
+
+        var v2LanJson = $$$"""
+            {
+              "schemaVersion": 2,
+              "enabled": true,
+              "enrollmentId": "{{{EnrollmentId}}}",
+              "deviceId": "{{{deviceId}}}",
+              "authoritySid": "{{{ValidSid}}}",
+              "relayOrigin": "https://192.168.1.50:8443/",
+              "worker": {
+                "accountName": ".\\JTSWorker25",
+                "accountSid": "{{{WorkerSid}}}",
+                "executablePath": "C:\\Program Files\\JTS Terminal\\JTS.WindowsCompanion.WorkerRunner.exe"
+              },
+              "desktopBrokerPipe": "JTSCompanionDesktopBroker25Custom",
+              "lanDirect": {
+                "enabled": true,
+                "bindAddress": "0.0.0.0",
+                "port": 8443,
+                "allowPublicInterfaces": false,
+                "admittedControllerSpkis": ["{{{controllerSpki}}}"]
+              }
+            }
+            """;
+        var parsedV2 = DesktopAuthorityConfig.Parse(Encoding.UTF8.GetBytes(v2LanJson));
+        Assert.Equal(2, parsedV2.SchemaVersion);
         Assert.Equal(ValidSid, parsedV2.AuthoritySid);
         Assert.Equal("JTSCompanionDesktopBroker25Custom", parsedV2.DesktopServicePipeName);
+        Assert.NotNull(parsedV2.LanDirect);
+        Assert.True(parsedV2.LanDirect!.Enabled);
+        Assert.Equal("0.0.0.0", parsedV2.LanDirect.BindAddress.ToString());
+        Assert.Equal(8443, parsedV2.LanDirect.Port);
+        Assert.False(parsedV2.LanDirect.AllowPublicInterfaces);
+        Assert.Equal(controllerSpki, Assert.Single(parsedV2.LanDirect.AdmittedControllerSpkis));
 
-        // Reject built-in administrator RID 500, LocalSystem, duplicate keys, BOM, and unsafe pipe names.
+        // Reject disabled route, built-in administrator RID 500, LocalSystem, duplicate keys, BOM, missing v2 fields, and unsafe pipe/LAN options.
         Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
-            Encoding.UTF8.GetBytes("""{"schemaVersion":1,"authoritySid":"S-1-5-21-1-2-3-500"}""")));
+            Encoding.UTF8.GetBytes(v1Json.Replace("\"enabled\": true", "\"enabled\": false", StringComparison.Ordinal))));
         Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
-            Encoding.UTF8.GetBytes("""{"schemaVersion":1,"authoritySid":"S-1-5-18"}""")));
+            Encoding.UTF8.GetBytes(v1Json.Replace(ValidSid, "S-1-5-21-1-2-3-500", StringComparison.Ordinal))));
         Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
-            Encoding.UTF8.GetBytes($$"""{"schemaVersion":1,"authoritySid":"{{ValidSid}}","authoritySid":"{{ValidSid}}"}""")));
+            Encoding.UTF8.GetBytes(v1Json.Replace(ValidSid, "S-1-5-18", StringComparison.Ordinal))));
+        Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
+            Encoding.UTF8.GetBytes(v1Json.Replace(ValidSid, WorkerSid, StringComparison.Ordinal))));
+        Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
+            Encoding.UTF8.GetBytes(v1Json.Replace("\"schemaVersion\": 1", "\"schemaVersion\": 1, \"schemaVersion\": 1", StringComparison.Ordinal))));
         Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
             [0xEF, 0xBB, 0xBF, .. v1]));
         Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
-            Encoding.UTF8.GetBytes($$"""{"schemaVersion":2,"authoritySid":"{{ValidSid}}","desktopServicePipe":"\\\\remote\\pipe\\bad"}""")));
+            Encoding.UTF8.GetBytes(v2NullLanJson.Replace("JTSCompanionDesktopBroker25Custom", @"\\remote\pipe\bad", StringComparison.Ordinal))));
+        Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
+            Encoding.UTF8.GetBytes(v2LanJson.Replace("\"port\": 8443", "\"port\": 0", StringComparison.Ordinal))));
+        Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
+            Encoding.UTF8.GetBytes(v2LanJson.Replace("\"0.0.0.0\"", "\"12345\"", StringComparison.Ordinal))));
+        Assert.Throws<IOException>(() => DesktopAuthorityConfig.Parse(
+            Encoding.UTF8.GetBytes(v2LanJson.Replace($"[\"{controllerSpki}\"]", $"[\"{controllerSpki}\", \"{controllerSpki}\"]", StringComparison.Ordinal))));
     }
 
     [Fact]
