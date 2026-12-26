@@ -9,11 +9,43 @@ using JTS.WindowsCompanion.Relay;
 if (args is ["--public-relay-fixture"])
     return await PublicRelayInteropHost.RunAsync();
 
+if (args is ["--direct-interop-fixture"])
+    return await DirectInteropHost.RunAsync();
+
+if (args.Length != 0)
+    return 2;
+
+var hasDirectEnv = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JTS_DIRECT_INTEROP_DLL"));
+var hasClassicEnv = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("JTS_INTEROP_HOST_DLL"));
+if (hasDirectEnv && !hasClassicEnv)
+    return await DirectInteropHost.RunAsync();
+
 // Test-only loopback carrier. No private keys or production configuration are read or printed.
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 try
 {
-    var line = await Console.In.ReadLineAsync(deadline.Token);
+    // Console.In is a SyncTextReader whose ReadLineAsync() blocks synchronously on the caller thread;
+    // run the initial line read via Task.Run so Task.WhenAny can genuinely race against the 350ms probe window.
+    var firstLineTask = Task.Run(() => Console.In.ReadLine());
+    string? line;
+    if (hasClassicEnv && !hasDirectEnv)
+    {
+        line = await firstLineTask.WaitAsync(deadline.Token);
+    }
+    else
+    {
+        // Auto-detect DirectTransportTests when invoked without CLI args: DirectTransportTests waits for
+        // {"invitationCode":"jtswin://pair/..."} on stdout before writing "approve\n" to stdin, whereas
+        // InteropTests writes a JSON line {"controllerDeviceId":...} to stdin immediately upon launch.
+        var completed = await Task.WhenAny(firstLineTask, Task.Delay(TimeSpan.FromMilliseconds(350), deadline.Token));
+        if (completed != firstLineTask)
+            return await DirectInteropHost.RunAsync(firstLineTask);
+
+        line = await firstLineTask;
+        if (line is not null && !line.TrimStart().StartsWith('{'))
+            return await DirectInteropHost.RunAsync(Task.FromResult<string?>(line));
+    }
+
     if (line is null || line.Length > 1024) return 2;
     using var request = JsonDocument.Parse(line);
     var controllerId = request.RootElement.GetProperty("controllerDeviceId").GetString()!;
@@ -22,14 +54,14 @@ try
     var sessionId = Guid.Parse(request.RootElement.GetProperty("sessionId").GetString()!);
     var lane = request.RootElement.GetProperty("lane").GetString() switch
     {
-        "control" => RelayLane.Control, "file" => RelayLane.File, "rdp" => RelayLane.Rdp,
+        "control" => RelayLane.Control, "file" => RelayLane.File, "rdp" => RelayLane.Rdp, "desktop" => RelayLane.Desktop,
         _ => throw new InvalidDataException("test_lane_invalid"),
     };
     using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     var certificateRequest = new CertificateRequest("CN=JTS ephemeral interop test", key, HashAlgorithmName.SHA256);
     certificateRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
     certificateRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-    using var certificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+    using var certificate = CreatePlatformCertificate(certificateRequest);
     var identity = new RelayEndpointIdentity(certificate);
     var policy = OperatingSystem.IsMacOS() ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
     var peer = new RelayPeerTrust(controllerId, policy, [lane]);
@@ -72,4 +104,27 @@ catch
 {
     Console.Error.WriteLine("interop_handshake_or_exchange_failed");
     return 1;
+}
+
+static X509Certificate2 CreatePlatformCertificate(CertificateRequest request)
+{
+    var raw = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+    if (!OperatingSystem.IsWindows())
+        return raw;
+    using (raw)
+    {
+        var pfx = raw.Export(X509ContentType.Pkcs12);
+        try
+        {
+            return X509CertificateLoader.LoadPkcs12(
+                pfx,
+                password: null,
+                X509KeyStorageFlags.UserKeySet,
+                new Pkcs12LoaderLimits { MaxCertificates = 1, MaxKeys = 1 });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pfx);
+        }
+    }
 }

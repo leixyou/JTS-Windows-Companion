@@ -5,7 +5,7 @@ public sealed partial class CompanionControlHost
     private readonly Dictionary<string, HashSet<Guid>> _readmittedPeerGrants = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _peerRevocationVersions = new(StringComparer.Ordinal);
 
-    internal async ValueTask ActivatePeerGrantsAsync(string owner, IReadOnlyCollection<Guid> grants, CancellationToken token)
+    public async ValueTask ActivatePeerGrantsAsync(string owner, IReadOnlyCollection<Guid> grants, CancellationToken token = default)
     {
         if (grants.Count is < 1 or > 64 || grants.Distinct().Count() != grants.Count)
             throw new ControlProtocolException("CONTROL_REBIND_REJECTED");

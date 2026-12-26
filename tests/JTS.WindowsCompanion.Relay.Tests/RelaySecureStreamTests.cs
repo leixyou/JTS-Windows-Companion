@@ -154,4 +154,60 @@ public sealed class RelaySecureStreamTests
         await sender.SendAsync(readyJson, WebSocketMessageType.Text, true, deadline.Token);
         await RelayWebSocketStream.ExpectReadyAsync(clientSocket, desktopBinding, deadline.Token);
     }
+
+    [Theory]
+    [InlineData(RelayLane.Control)]
+    [InlineData(RelayLane.File)]
+    [InlineData(RelayLane.Rdp)]
+    [InlineData(RelayLane.Desktop)]
+    public async Task DirectAlpnMutualTlsCarriesBytesAndRejectsCrossProtocolRelayAlpn(RelayLane lane)
+    {
+        using var clientCertificate = TransportFixture.Certificate("direct-controller");
+        using var serverCertificate = TransportFixture.Certificate("direct-companion");
+        var client = new RelayEndpointIdentity(clientCertificate);
+        var server = new RelayEndpointIdentity(serverCertificate);
+        var binding = TransportFixture.Binding(client, server, lane);
+        var policy = OperatingSystem.IsMacOS() ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
+
+        // 1. Matching jts-direct-v1 ALPN succeeds
+        var pair = await TransportFixture.WebSocketsAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var clientTask = RelaySecureStream.AuthenticateAsync(
+            new RelayWebSocketStream(pair.Client), client, TransportFixture.Trust(server, policy), binding, true,
+            deadline.Token, RelaySecureStream.DirectApplicationProtocol);
+        var serverTask = RelaySecureStream.AuthenticateAsync(
+            new RelayWebSocketStream(pair.Server), server, TransportFixture.Trust(client, policy), binding, false,
+            deadline.Token, RelaySecureStream.DirectApplicationProtocol);
+        var streams = await Task.WhenAll(clientTask, serverTask);
+        await using (var controller = streams[0])
+        await using (var companion = streams[1])
+        {
+            Assert.Equal(new SslApplicationProtocol("jts-direct-v1"), controller.NegotiatedApplicationProtocol);
+            var payload = "hello-jts-direct-v1"u8.ToArray();
+            var buf = new byte[payload.Length];
+            await Task.WhenAll(
+                controller.WriteAsync(payload, deadline.Token).AsTask(),
+                companion.ReadExactlyAsync(buf, deadline.Token).AsTask());
+            Assert.Equal(payload, buf);
+        }
+
+        // 2. Cross-protocol ALPN mismatch (client jts-direct-v1 vs server jts-relay-v1) fails closed
+        var mismatchPair = await TransportFixture.WebSocketsAsync();
+        using var mismatchDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var directClient = RelaySecureStream.AuthenticateAsync(
+            new RelayWebSocketStream(mismatchPair.Client), client, TransportFixture.Trust(server, policy), binding, true,
+            mismatchDeadline.Token, RelaySecureStream.DirectApplicationProtocol);
+        var relayServer = RelaySecureStream.AuthenticateAsync(
+            new RelayWebSocketStream(mismatchPair.Server), server, TransportFixture.Trust(client, policy), binding, false,
+            mismatchDeadline.Token, RelaySecureStream.RelayApplicationProtocol);
+        await Assert.ThrowsAnyAsync<Exception>(() => Task.WhenAll(directClient, relayServer));
+        Assert.False(directClient.IsCompletedSuccessfully);
+        Assert.False(relayServer.IsCompletedSuccessfully);
+
+        // 3. Invalid ALPN strings fail closed before socket handshake
+        await Assert.ThrowsAsync<ArgumentException>(() => RelaySecureStream.AuthenticateAsync(
+            Stream.Null, client, TransportFixture.Trust(server, policy), binding, true, CancellationToken.None, ""));
+        await Assert.ThrowsAsync<ArgumentException>(() => RelaySecureStream.AuthenticateAsync(
+            Stream.Null, client, TransportFixture.Trust(server, policy), binding, true, CancellationToken.None, "jts direct\nv1"));
+    }
 }

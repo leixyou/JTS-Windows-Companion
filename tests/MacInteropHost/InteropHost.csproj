@@ -10,5 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/JTS.WindowsCompanion.Relay/JTS.WindowsCompanion.Relay.csproj" />
     <ProjectReference Include="../../src/JTS.WindowsCompanion.Control/JTS.WindowsCompanion.Control.csproj" />
+    <ProjectReference Include="../../src/JTS.WindowsCompanion.LanRelay/JTS.WindowsCompanion.LanRelay.csproj" />
   </ItemGroup>
 </Project>

@@ -69,6 +69,8 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         var backend = new RecordingFirewallBackend();
         var manager = new WindowsLanFirewallManager(backend, isAdministrator: static () => true, clock: clock);
 
+        Assert.Equal(49872, WindowsLanFirewallManager.DefaultPort);
+
         // 1. Null consent -> rejected
         var nullConsentEx = Assert.Throws<LanRelayException>(() => manager.AuthorizeAndOpenPort(_authorityExePath, authorization: null));
         Assert.Equal("LAN_FIREWALL_AUTHORIZATION_REQUIRED", nullConsentEx.Code);
@@ -76,7 +78,7 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         // 2. UserExplicitlyApproved == false -> rejected
         var unapproved = new LanFirewallAuthorization(
             Guid.NewGuid(),
-            8443,
+            WindowsLanFirewallManager.DefaultPort,
             _authorityExePath,
             "Setup UI",
             clock.GetUtcNow(),
@@ -85,25 +87,25 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         Assert.Equal("LAN_FIREWALL_AUTHORIZATION_REQUIRED", unapprovedEx.Code);
 
         // 3. Port mismatch -> rejected
-        var consent8443 = LanFirewallAuthorization.GrantExplicitUserConsent(8443, _authorityExePath, "Local Admin", clock);
-        var portMismatchEx = Assert.Throws<LanRelayException>(() => manager.AuthorizeAndOpenPort(_authorityExePath, consent8443, port: 9443));
+        var consentDefault = LanFirewallAuthorization.GrantExplicitUserConsent(WindowsLanFirewallManager.DefaultPort, _authorityExePath, "Local Admin", clock);
+        var portMismatchEx = Assert.Throws<LanRelayException>(() => manager.AuthorizeAndOpenPort(_authorityExePath, consentDefault, port: 9443));
         Assert.Equal("LAN_FIREWALL_PORT_MISMATCH", portMismatchEx.Code);
 
         // 4. Untrusted executable (e.g., cmd.exe instead of AuthorityService.exe) -> rejected
         var untrustedExe = Path.Combine(_tempDir.FullName, "cmd.exe");
         File.WriteAllBytes(untrustedExe, [0x4D, 0x5A]);
         var untrustedEx = Assert.Throws<LanRelayException>(() =>
-            LanFirewallAuthorization.GrantExplicitUserConsent(8443, untrustedExe, "Local Admin", clock));
+            LanFirewallAuthorization.GrantExplicitUserConsent(WindowsLanFirewallManager.DefaultPort, untrustedExe, "Local Admin", clock));
         Assert.Equal("LAN_FIREWALL_PROGRAM_UNTRUSTED", untrustedEx.Code);
 
         // 5. Expired consent (> 15 min) -> rejected
         clock.Advance(TimeSpan.FromMinutes(16));
-        var expiredEx = Assert.Throws<LanRelayException>(() => manager.AuthorizeAndOpenPort(_authorityExePath, consent8443));
+        var expiredEx = Assert.Throws<LanRelayException>(() => manager.AuthorizeAndOpenPort(_authorityExePath, consentDefault));
         Assert.Equal("LAN_FIREWALL_AUTHORIZATION_EXPIRED", expiredEx.Code);
 
         // 6. Non-elevated process -> rejected
         var nonElevatedManager = new WindowsLanFirewallManager(backend, isAdministrator: static () => false, clock: clock);
-        var freshConsent = LanFirewallAuthorization.GrantExplicitUserConsent(8443, _authorityExePath, "Local Admin", clock);
+        var freshConsent = LanFirewallAuthorization.GrantExplicitUserConsent(WindowsLanFirewallManager.DefaultPort, _authorityExePath, "Local Admin", clock);
         var nonElevatedEx = Assert.Throws<LanRelayException>(() => nonElevatedManager.AuthorizeAndOpenPort(_authorityExePath, freshConsent));
         Assert.Equal("LAN_FIREWALL_ELEVATION_REQUIRED", nonElevatedEx.Code);
         Assert.Throws<LanRelayException>(() => nonElevatedManager.CloseAndRemovePort());
@@ -120,29 +122,29 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         var backend = new RecordingFirewallBackend();
         var manager = new WindowsLanFirewallManager(backend, isAdministrator: static () => true, clock: clock);
 
-        var initialStatus = manager.QueryPortStatus(_authorityExePath, 8443);
+        var initialStatus = manager.QueryPortStatus(_authorityExePath);
         Assert.False(initialStatus.IsRulePresent);
         Assert.False(initialStatus.IsCompliant);
 
-        var consent = LanFirewallAuthorization.GrantExplicitUserConsent(8443, _authorityExePath, "Setup UI Checkbox", clock);
-        var applied = manager.AuthorizeAndOpenPort(_authorityExePath, consent, 8443);
+        var consent = LanFirewallAuthorization.GrantExplicitUserConsent(WindowsLanFirewallManager.DefaultPort, _authorityExePath, "Setup UI Checkbox", clock);
+        var applied = manager.AuthorizeAndOpenPort(_authorityExePath, consent);
 
         Assert.Equal(1, backend.ApplyCalls);
         Assert.Equal("JTS Companion 2.5 LAN Direct (TCP-In)", applied.RuleName);
-        Assert.Equal(8443, applied.Port);
+        Assert.Equal(49872, applied.Port);
         Assert.Equal("TCP", applied.Protocol);
         Assert.Equal("Private", applied.Profile);
         Assert.Equal("LocalSubnet", applied.RemoteAddresses);
         Assert.Equal(Path.GetFullPath(_authorityExePath), applied.ProgramPath);
 
-        var openStatus = manager.QueryPortStatus(_authorityExePath, 8443);
+        var openStatus = manager.QueryPortStatus(_authorityExePath);
         Assert.True(openStatus.IsRulePresent);
         Assert.True(openStatus.IsEnabled);
         Assert.True(openStatus.IsCompliant);
 
         manager.CloseAndRemovePort();
         Assert.Equal(1, backend.RemoveCalls);
-        Assert.False(manager.QueryPortStatus(_authorityExePath, 8443).IsRulePresent);
+        Assert.False(manager.QueryPortStatus(_authorityExePath).IsRulePresent);
     }
 
     public void Dispose()
