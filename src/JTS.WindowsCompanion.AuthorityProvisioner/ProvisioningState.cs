@@ -16,7 +16,7 @@ internal interface IProvisioningIdentityFactory
 internal sealed class ProvisioningState(ITaskPayloadProtector protector, IProvisioningIdentityFactory identities,
     Action<string> requirePrivatePath, TimeProvider clock)
 {
-    private static readonly string[] StateNames = ["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "jobs.sqlite"];
+    private static readonly string[] StateNames = ["identity.sealed", "pairings.sqlite", "control-grants.sqlite", "desktop-grants.sqlite", "jobs.sqlite"];
     internal void Create(ProvisioningPaths paths, ProvisioningIntent intent, byte[]? delegationBytes = null)
     {
         if (paths.EnrollmentId != intent.EnrollmentId) throw new ProvisioningException("PROVISION_ENROLLMENT_MISMATCH");
@@ -41,6 +41,7 @@ internal sealed class ProvisioningState(ITaskPayloadProtector protector, IProvis
         using (var identity = identities.Create(StatePath("identity.sealed"), intent)) description = identity.Description;
         using (var pairings = DurableRelayPairingStore.CreateNew(StatePath("pairings.sqlite"), description.DeviceId, protector, clock: clock))
         using (var grants = DurableControlGrantStore.CreateNew(StatePath("control-grants.sqlite"), protector, clock: clock))
+        using (var desktopGrants = DurableDesktopGrantStore.CreateNew(StatePath("desktop-grants.sqlite"), protector, clock: clock))
         {
             if (delegation is not null)
             {
@@ -58,10 +59,12 @@ internal sealed class ProvisioningState(ITaskPayloadProtector protector, IProvis
         using (var identity = identities.Open(StatePath("identity.sealed"), intent, description.DeviceId))
         using (var pairings = new DurableRelayPairingStore(StatePath("pairings.sqlite"), description.DeviceId, protector))
         using (var grants = new DurableControlGrantStore(StatePath("control-grants.sqlite"), protector))
+        using (var desktopGrants = new DurableDesktopGrantStore(StatePath("desktop-grants.sqlite"), protector))
         using (var jobs = new DurableJobStore(StatePath("jobs.sqlite"), protector))
         {
             if (identity.Description != description || description.CertificateExpiresAt <= clock.GetUtcNow() + TimeSpan.FromDays(1)
-                || pairings.ListLocally().Count != (delegation is null ? 0 : 1) || grants.ListLocally().Count != (delegation is null ? 0 : 1) || jobs.GetRecoveryRequirement() is not null)
+                || pairings.ListLocally().Count != (delegation is null ? 0 : 1) || grants.ListLocally().Count != (delegation is null ? 0 : 1)
+                || desktopGrants.ListLocally().Count != 0 || jobs.GetRecoveryRequirement() is not null)
                 throw new ProvisioningException("PROVISION_STATE_VERIFICATION_FAILED");
         }
         // A closed WAL store must not need sidecars to publish. Do not delete unexplained files or repair state.

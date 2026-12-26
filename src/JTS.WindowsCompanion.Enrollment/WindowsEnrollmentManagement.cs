@@ -29,9 +29,40 @@ public static class WindowsEnrollmentManagementClient
     }
 }
 
-[SupportedOSPlatform("windows")]
-public sealed class WindowsEnrollmentManagementServer(string authoritySid, EnrollmentCoordinator coordinator)
+public sealed class WindowsEnrollmentManagementServer(
+    string authoritySid,
+    EnrollmentCoordinator coordinator,
+    Action? onStatusQueried = null,
+    Action<string>? onBeforeEnroll = null,
+    Action? onAfterRevoke = null)
 {
+    public async Task<EnrollmentManagementStatus> DispatchAsync(
+        string operation,
+        string? code = null,
+        Guid? invitationId = null,
+        CancellationToken token = default)
+    {
+        switch (operation)
+        {
+            case "status":
+                if (code is not null || invitationId is not null) throw new EnrollmentException("ENROLLMENT_REQUEST_INVALID");
+                onStatusQueried?.Invoke();
+                return await coordinator.StatusAsync(token).ConfigureAwait(false);
+            case "enroll":
+                if (code is null || invitationId is not null) throw new EnrollmentException("ENROLLMENT_REQUEST_INVALID");
+                onBeforeEnroll?.Invoke(code);
+                return await coordinator.EnrollAsync(code, token).ConfigureAwait(false);
+            case "revoke":
+                if (invitationId is null || code is not null) throw new EnrollmentException("ENROLLMENT_REQUEST_INVALID");
+                var status = await coordinator.RevokeAsync(invitationId.Value, token).ConfigureAwait(false);
+                onAfterRevoke?.Invoke();
+                return status;
+            default:
+                throw new EnrollmentException("ENROLLMENT_REQUEST_INVALID");
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     public async Task RunAsync(CancellationToken token)
     {
         // One held first-instance pipe prevents another local process from taking this name between requests.
@@ -47,13 +78,7 @@ public sealed class WindowsEnrollmentManagementServer(string authoritySid, Enrol
                 var frame = await EnrollmentManagementWire.ReadAsync(pipe, requestTime.Token).ConfigureAwait(false);
                 WindowsEnrollmentNative.VerifyClient(pipe);
                 var request = EnrollmentManagementWire.Parse(frame);
-                var status = request.Operation switch
-                {
-                    "status" => await coordinator.StatusAsync(requestTime.Token).ConfigureAwait(false),
-                    "enroll" => await coordinator.EnrollAsync(request.Code!, requestTime.Token).ConfigureAwait(false),
-                    "revoke" => await coordinator.RevokeAsync(request.InvitationId!.Value, requestTime.Token).ConfigureAwait(false),
-                    _ => throw new EnrollmentException("ENROLLMENT_REQUEST_INVALID"),
-                };
+                var status = await DispatchAsync(request.Operation, request.Code, request.InvitationId, requestTime.Token).ConfigureAwait(false);
                 await EnrollmentManagementWire.ReplyAsync(pipe, status, requestTime.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
