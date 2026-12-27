@@ -59,7 +59,7 @@ internal static class Program
                     LanRelayException lan => LanDirectInput.SafeErrorCode(lan.Code),
                     EnrollmentException enrollment => EnrollmentCommand.SafeErrorCode(enrollment.Code),
                     UnattendedInstallationException inst when InstallSnapshot.IsSafeDiagnosticCode(inst.Code)
-                        => InstallSnapshot.IsSafeDiagnosticCode(inst.FailureCode) ? $"{inst.Code}:{inst.FailureCode}" : inst.Code,
+                        => InstallSnapshot.IsSafeDiagnosticCode(inst.DiagnosticCode) ? $"{inst.Code}:{inst.DiagnosticCode}" : inst.Code,
                     _ => "SETUP_OPERATION_FAILED",
                 });
             }
