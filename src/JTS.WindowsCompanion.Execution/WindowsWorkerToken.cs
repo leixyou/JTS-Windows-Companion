@@ -28,6 +28,7 @@ internal static class WindowsWorkerToken
         using (var user = Read(token, 1))
         using (var groups = Read(token, 2))
         using (var privileges = Read(token, 3))
+        using (var elevationType = Read(token, 18))
         using (var elevation = Read(token, 20))
         using (var integrity = Read(token, 25))
         {
@@ -55,8 +56,38 @@ internal static class WindowsWorkerToken
                 WindowsNative.Require(WindowsNative.LookupPrivilegeName(null, ref luid, name, ref size));
                 names[i] = name.ToString();
             }
-            return new WorkerTokenFacts(userSid, Marshal.ReadInt32(elevation.Pointer) != 0, rid, groupSids, names);
+            var effectiveElevated = IsEffectiveTokenElevated(
+                Marshal.ReadInt32(elevation.Pointer) != 0,
+                Marshal.ReadInt32(elevationType.Pointer),
+                rid,
+                groupSids);
+            return new WorkerTokenFacts(userSid, effectiveElevated, rid, groupSids, names);
         }
+    }
+
+    internal static bool IsEffectiveTokenElevated(
+        bool tokenIsElevated,
+        int tokenElevationType,
+        int integrityRid,
+        IReadOnlyList<string> groupSids)
+    {
+        if (tokenElevationType == 2)
+            return true;
+        if (!tokenIsElevated)
+            return false;
+        var hasServiceGroup = false;
+        for (var i = 0; i < groupSids.Count; i++)
+        {
+            var group = groupSids[i];
+            if (WorkerAccountPolicy.IsForbiddenGroup(group))
+                return true;
+            if (string.Equals(group, "S-1-5-6", StringComparison.Ordinal))
+                hasServiceGroup = true;
+        }
+        var isUnprivilegedServiceToken = tokenElevationType == 1
+            && integrityRid is 8192 or 12288 or 16384
+            && hasServiceGroup;
+        return !isUnprivilegedServiceToken;
     }
 
     private static void LowerToMedium(SafeAccessTokenHandle token)

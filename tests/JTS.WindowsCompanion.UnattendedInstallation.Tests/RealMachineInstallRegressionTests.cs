@@ -752,4 +752,45 @@ public sealed class RealMachineInstallRegressionTests
         if (failure is not null)
             ExceptionDispatchInfo.Capture(failure).Throw();
     }
+
+    [Fact]
+    public void ProvisioningServiceTokenPolicy_AcceptsUnprivilegedWindows11ServiceLogonAndRejectsAdminOrFullElevation()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        VerifyProvisioningServiceTokenPolicyWindows();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void VerifyProvisioningServiceTokenPolicyWindows()
+    {
+        const string authoritySid = "S-1-5-21-123456789-987654321-111222333-1100";
+        string[] serviceGroups = ["S-1-5-32-545", "S-1-5-6"];
+        string[] changeNotifyOnly = ["SeChangeNotifyPrivilege"];
+
+        // Raw LOGON32_LOGON_SERVICE token on Windows 11 starts at System integrity (16384) with TokenIsElevated != 0 and TokenElevationTypeDefault (1).
+        Assert.True(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: true, tokenElevationType: 1,
+            integrityRid: 16384, serviceGroups, privilegeNames: [], normalized: false));
+
+        // Normalized token must be exact Medium (8192) with only SeChangeNotifyPrivilege.
+        Assert.True(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: true, tokenElevationType: 1,
+            integrityRid: 8192, serviceGroups, changeNotifyOnly, normalized: true));
+        Assert.False(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: true, tokenElevationType: 1,
+            integrityRid: 16384, serviceGroups, changeNotifyOnly, normalized: true));
+
+        // TokenElevationTypeFull (2), missing S-1-5-6, or Administrators membership (S-1-5-32-544) must always fail.
+        Assert.False(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: true, tokenElevationType: 2,
+            integrityRid: 8192, serviceGroups, changeNotifyOnly, normalized: true));
+        Assert.False(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: true, tokenElevationType: 1,
+            integrityRid: 8192, ["S-1-5-32-545"], changeNotifyOnly, normalized: true));
+        Assert.False(ProvisioningToken.IsPermittedServiceToken(
+            authoritySid, authoritySid, tokenType: 1, tokenIsElevated: false, tokenElevationType: 1,
+            integrityRid: 8192, ["S-1-5-6", "S-1-5-32-544"], changeNotifyOnly, normalized: true));
+    }
 }

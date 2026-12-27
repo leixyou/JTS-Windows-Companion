@@ -35,10 +35,13 @@ internal static class ProvisioningToken
         {
             var medium = new SecurityIdentifier("S-1-16-8192");
             var bytes = new byte[medium.BinaryLength]; medium.GetBinaryForm(bytes, 0);
-            using var integrity = new NativeBuffer(bytes.Length); Marshal.Copy(bytes, 0, integrity.Pointer, bytes.Length);
-            var label = new ProvisioningNative.SidAndAttributes { Sid = integrity.Pointer, Attributes = 0x20 };
-            ProvisioningNative.Require(ProvisioningNative.SetTokenInformation(result, 25, ref label,
-                Marshal.SizeOf<ProvisioningNative.SidAndAttributes>() + bytes.Length), "PROVISION_TOKEN_RESTRICTION_FAILED");
+            var header = Marshal.SizeOf<ProvisioningNative.SidAndAttributes>();
+            using var buffer = new NativeBuffer(checked(header + bytes.Length));
+            var label = new ProvisioningNative.SidAndAttributes { Sid = buffer.Pointer + header, Attributes = 0x20 };
+            Marshal.StructureToPtr(label, buffer.Pointer, false);
+            Marshal.Copy(bytes, 0, label.Sid, bytes.Length);
+            ProvisioningNative.Require(ProvisioningNative.SetTokenInformation(result, 25, buffer.Pointer, buffer.Length),
+                "PROVISION_TOKEN_RESTRICTION_FAILED");
             Verify(result, sid, normalized: true);
             return result;
         }
@@ -54,22 +57,71 @@ internal static class ProvisioningToken
     private static void Verify(SafeAccessTokenHandle token, string sid, bool normalized)
     {
         using var user = Read(token, 1); using var groups = Read(token, 2);
-        using var elevation = Read(token, 20); using var type = Read(token, 8);
-        using var integrity = Read(token, 25); using var privileges = Read(token, 3);
+        using var elevationType = Read(token, 18); using var elevation = Read(token, 20);
+        using var type = Read(token, 8); using var integrity = Read(token, 25); using var privileges = Read(token, 3);
         var actual = new SecurityIdentifier(Marshal.ReadIntPtr(user.Pointer)).Value;
         var integritySid = new SecurityIdentifier(Marshal.ReadIntPtr(integrity.Pointer)).Value;
-        if (actual != sid || Marshal.ReadInt32(elevation.Pointer) != 0 || Marshal.ReadInt32(type.Pointer) != 1
-            || !int.TryParse(integritySid.Split('-')[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var rid)
-            || (normalized && rid != 8192)) Fail();
+        if (!int.TryParse(integritySid.Split('-')[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var rid))
+            Fail();
         var count = Marshal.ReadInt32(groups.Pointer);
         if (count is < 0 or > 4096 || 8L + count * 16L > groups.Length) Fail();
+        var groupSids = new string[count];
         for (var i = 0; i < count; i++)
-            if (PrivilegedGroups.Contains(new SecurityIdentifier(Marshal.ReadIntPtr(groups.Pointer, 8 + 16 * i)).Value)) Fail();
+            groupSids[i] = new SecurityIdentifier(Marshal.ReadIntPtr(groups.Pointer, 8 + 16 * i)).Value;
         var privilegeCount = Marshal.ReadInt32(privileges.Pointer);
         if (privilegeCount is < 0 or > 256 || 4L + privilegeCount * 12L > privileges.Length) Fail();
+        var privilegeNames = new string[privilegeCount];
         if (normalized)
             for (var i = 0; i < privilegeCount; i++)
-                if (PrivilegeName(privileges.Pointer + 4 + 12 * i) != "SeChangeNotifyPrivilege") Fail();
+                privilegeNames[i] = PrivilegeName(privileges.Pointer + 4 + 12 * i);
+        if (!IsPermittedServiceToken(
+                sid,
+                actual,
+                Marshal.ReadInt32(type.Pointer),
+                Marshal.ReadInt32(elevation.Pointer) != 0,
+                Marshal.ReadInt32(elevationType.Pointer),
+                rid,
+                groupSids,
+                privilegeNames,
+                normalized))
+        {
+            Fail();
+        }
+    }
+
+    internal static bool IsPermittedServiceToken(
+        string expectedSid,
+        string actualSid,
+        int tokenType,
+        bool tokenIsElevated,
+        int tokenElevationType,
+        int integrityRid,
+        IReadOnlyList<string> groupSids,
+        IReadOnlyList<string> privilegeNames,
+        bool normalized)
+    {
+        if (actualSid != expectedSid || tokenType != 1 || tokenElevationType == 2)
+            return false;
+        if (normalized ? integrityRid != 8192 : integrityRid is not (8192 or 12288 or 16384))
+            return false;
+        var hasServiceGroup = false;
+        for (var i = 0; i < groupSids.Count; i++)
+        {
+            var group = groupSids[i];
+            if (PrivilegedGroups.Contains(group))
+                return false;
+            if (string.Equals(group, "S-1-5-6", StringComparison.Ordinal))
+                hasServiceGroup = true;
+        }
+        if (tokenIsElevated && (tokenElevationType != 1 || !hasServiceGroup))
+            return false;
+        if (normalized)
+        {
+            for (var i = 0; i < privilegeNames.Count; i++)
+                if (!string.Equals(privilegeNames[i], "SeChangeNotifyPrivilege", StringComparison.Ordinal))
+                    return false;
+        }
+        return true;
     }
 
     private static string PrivilegeName(IntPtr pointer)

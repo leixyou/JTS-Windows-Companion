@@ -58,11 +58,60 @@ internal sealed class VerifiedWindowsProcess : IDisposable
                 var sid = new SecurityIdentifier(Marshal.ReadIntPtr(buffer)).Value;
                 ValidateSid(sid);
                 WindowsIpcNative.Require(WindowsIpcNative.GetTokenInformation(token, 20, buffer, length, out _));
-                WindowsIpcNative.Require(Marshal.ReadInt32(buffer) == 0); // No elevated authority/Worker process.
+                if (Marshal.ReadInt32(buffer) != 0)
+                    WindowsIpcNative.Require(IsUnprivilegedMediumServiceToken(token)); // Reject elevated tokens; allow lowered S-1-5-6 service token.
                 return sid;
             }
             finally { Marshal.FreeHGlobal(buffer); }
         }
+    }
+
+    private static readonly HashSet<string> PrivilegedGroups = new(StringComparer.Ordinal)
+    { "S-1-5-32-544", "S-1-5-32-547", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551" };
+
+    private static bool IsUnprivilegedMediumServiceToken(SafeAccessTokenHandle token)
+    {
+        var elevationTypeBuf = ReadTokenBuffer(token, 18);
+        try
+        {
+            if (Marshal.ReadInt32(elevationTypeBuf) != 1) return false;
+        }
+        finally { Marshal.FreeHGlobal(elevationTypeBuf); }
+
+        var integrityBuf = ReadTokenBuffer(token, 25);
+        try
+        {
+            var integritySid = new SecurityIdentifier(Marshal.ReadIntPtr(integrityBuf)).Value;
+            if (!integritySid.EndsWith("-8192", StringComparison.Ordinal)) return false;
+        }
+        finally { Marshal.FreeHGlobal(integrityBuf); }
+
+        var groupsBuf = ReadTokenBuffer(token, 2, out var groupsSize);
+        try
+        {
+            var count = Marshal.ReadInt32(groupsBuf);
+            if (count is < 0 or > 4096 || 8L + count * 16L > groupsSize) return false;
+            var hasService = false;
+            for (var i = 0; i < count; i++)
+            {
+                var group = new SecurityIdentifier(Marshal.ReadIntPtr(groupsBuf, 8 + 16 * i)).Value;
+                if (PrivilegedGroups.Contains(group)) return false;
+                if (string.Equals(group, "S-1-5-6", StringComparison.Ordinal)) hasService = true;
+            }
+            return hasService;
+        }
+        finally { Marshal.FreeHGlobal(groupsBuf); }
+    }
+
+    private static IntPtr ReadTokenBuffer(SafeAccessTokenHandle token, int infoClass) => ReadTokenBuffer(token, infoClass, out _);
+
+    private static IntPtr ReadTokenBuffer(SafeAccessTokenHandle token, int infoClass, out int length)
+    {
+        WindowsIpcNative.GetTokenInformation(token, infoClass, IntPtr.Zero, 0, out length);
+        if (length is < 4 or > 1_048_576) throw new WorkerIpcException();
+        var buffer = Marshal.AllocHGlobal(length);
+        try { WindowsIpcNative.Require(WindowsIpcNative.GetTokenInformation(token, infoClass, buffer, length, out _)); return buffer; }
+        catch { Marshal.FreeHGlobal(buffer); throw; }
     }
     public void Dispose() { _image.Dispose(); Handle.Dispose(); }
 }

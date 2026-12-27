@@ -106,6 +106,21 @@ public sealed class ServiceIntegrityRestrictionTests
         Assert.Throws<InvalidOperationException>(() => WorkerAccountPolicy.Validate(Sid, Good(12288)));
         Assert.Throws<InvalidOperationException>(() => WorkerAccountPolicy.Validate(Sid, Good(16384)));
     }
+    [Theory]
+    [InlineData(16384)]
+    [InlineData(12288)]
+    [InlineData(8192)]
+    public void UnprivilegedDefaultElevationServiceTokenIsNotTreatedAsAdminElevated(int integrity)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.False(EvaluateEffectiveTokenElevatedWindows(true, 1, integrity, ["S-1-5-32-545", "S-1-5-6"]));
+        Assert.True(EvaluateEffectiveTokenElevatedWindows(true, 2, integrity, ["S-1-5-32-545", "S-1-5-6"]));
+        Assert.True(EvaluateEffectiveTokenElevatedWindows(true, 1, integrity, ["S-1-5-32-545"]));
+        Assert.True(EvaluateEffectiveTokenElevatedWindows(true, 1, integrity, ["S-1-5-6", "S-1-5-32-544"]));
+    }
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool EvaluateEffectiveTokenElevatedWindows(bool elevated, int elevationType, int integrity, string[] groups)
+        => WindowsWorkerToken.IsEffectiveTokenElevated(elevated, elevationType, integrity, groups);
     [NonWindowsServiceFact]
     public void PublicServiceEntryHasNoNonWindowsFallback()
     {

@@ -21,6 +21,8 @@ internal static class WorkerAccountPolicy
             throw new ArgumentException("Configure an exact dedicated standard-account SID.", nameof(sid));
     }
 
+    internal static bool IsForbiddenGroup(string sid) => ForbiddenGroups.Contains(sid);
+
     internal static void Validate(string expectedSid, WorkerTokenFacts facts)
     {
         ValidateConfiguredSid(expectedSid);

@@ -86,7 +86,15 @@ bool IsConsoleEntry(const std::wstring& arguments) {
     const auto first = arguments.find_first_not_of(L" \t");
     if (first == std::wstring::npos) return false;
     const auto trimmed = arguments.substr(first, arguments.find_last_not_of(L" \t") - first + 1);
-    return trimmed == L"--status" || trimmed == L"--enroll-code";
+    if (trimmed == L"--status" || trimmed == L"--enroll-code") return true;
+    std::size_t pos = 0;
+    while (pos < trimmed.size()) {
+        while (pos < trimmed.size() && (trimmed[pos] == L' ' || trimmed[pos] == L'\t')) ++pos;
+        const auto start = pos;
+        while (pos < trimmed.size() && trimmed[pos] != L' ' && trimmed[pos] != L'\t') ++pos;
+        if (pos > start && trimmed.compare(start, pos - start, L"--lan-direct") == 0) return true;
+    }
+    return false;
 }
 
 DWORD RunManagedSetup(const SystemPaths& paths, const Staging& staging, const std::wstring& arguments) {
