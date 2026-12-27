@@ -28,10 +28,10 @@ internal static class WindowsWorkerToken
         using (var user = Read(token, 1))
         using (var groups = Read(token, 2))
         using (var privileges = Read(token, 3))
-        using (var elevationType = Read(token, 18))
-        using (var elevation = Read(token, 20))
         using (var integrity = Read(token, 25))
         {
+            var tokenElevationType = ReadInt32(token, 18);
+            var tokenIsElevated = ReadInt32(token, 20) != 0;
             var userSid = new SecurityIdentifier(Marshal.ReadIntPtr(user.Pointer)).Value;
             var integritySid = new SecurityIdentifier(Marshal.ReadIntPtr(integrity.Pointer)).Value;
             if (!int.TryParse(integritySid.Split('-')[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var rid))
@@ -57,8 +57,8 @@ internal static class WindowsWorkerToken
                 names[i] = name.ToString();
             }
             var effectiveElevated = IsEffectiveTokenElevated(
-                Marshal.ReadInt32(elevation.Pointer) != 0,
-                Marshal.ReadInt32(elevationType.Pointer),
+                tokenIsElevated,
+                tokenElevationType,
                 rid,
                 groupSids);
             return new WorkerTokenFacts(userSid, effectiveElevated, rid, groupSids, names);
@@ -155,6 +155,14 @@ internal static class WindowsWorkerToken
             if (descriptor != IntPtr.Zero)
                 WindowsNative.LocalFree(descriptor);
         }
+    }
+
+    private static int ReadInt32(SafeAccessTokenHandle token, int infoClass)
+    {
+        using var buffer = new TokenBuffer(sizeof(int));
+        WindowsNative.Require(WindowsNative.GetTokenInformation(token, infoClass, buffer.Pointer, sizeof(int), out var returned)
+            && returned == sizeof(int));
+        return Marshal.ReadInt32(buffer.Pointer);
     }
 
     private static TokenBuffer Read(SafeAccessTokenHandle token, int infoClass)

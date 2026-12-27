@@ -50,8 +50,8 @@ internal static class WorkerAuthoritySession
                     WorkerOutcome.Failed => new JobExecutionResult(false, "JOB_EXECUTION_FAILED"),
                     WorkerOutcome.PowerShellNonzero => new JobExecutionResult(false, "POWERSHELL_EXIT_NONZERO"),
                     WorkerOutcome.Cancelled when token.IsCancellationRequested => throw new OperationCanceledException(token),
-                    // Worker and authority timer callbacks need not run in the same millisecond.
-                    WorkerOutcome.Cancelled when binding.Deadline <= DateTimeOffset.UtcNow => new JobExecutionResult(false, "DEADLINE_EXPIRED"),
+                    // Worker and authority timer callbacks need not run in the same millisecond (CancelAfter uses coarse ~15.6ms TickCount64).
+                    WorkerOutcome.Cancelled when binding.Deadline <= DateTimeOffset.UtcNow.AddMilliseconds(50) => new JobExecutionResult(false, "DEADLINE_EXPIRED"),
                     _ => throw new JobExecutionStateUnknownException(),
                 };
             }
