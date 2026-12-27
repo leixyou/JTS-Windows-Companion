@@ -22,7 +22,9 @@ internal static class InstalledServiceSettings
             WriteString(service, 6, "SeChangeNotifyPrivilege\0"); // Allocator adds final multi-string terminator.
             Write(service, 5, 1u); // SERVICE_SID_TYPE_UNRESTRICTED, never a built-in service account.
         }
-        Write(service, 3, 0u); Write(service, 4, 0u); Write(service, 12, 0u);
+        // New services default to SERVICE_LAUNCH_PROTECTED_NONE (0); ChangeServiceConfig2W(12) rejects 0 with
+        // ERROR_INVALID_PARAMETER (87), so InstalledServiceInspection verifies (12, 0u) on readback instead.
+        Write(service, 3, 0u); Write(service, 4, 0u);
         using var empty = new InstallationScmBuffer(8);
         Marshal.WriteInt64(empty.Pointer, 0);
         // A non-null zero-element action array explicitly clears actions; null means unchanged.
