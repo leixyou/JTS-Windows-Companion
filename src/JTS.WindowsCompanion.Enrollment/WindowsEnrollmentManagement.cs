@@ -226,9 +226,9 @@ public sealed class WindowsEnrollmentManagementServer(
                 // Only a stable error code crosses the pipe; never an exception message that could echo request material.
                 try { await EnrollmentManagementWire.ReplyAsync(pipe, new EnrollmentManagementStatus("error", "", "", null,
                     error is EnrollmentException known ? known.Code : "ENROLLMENT_REQUEST_FAILED"), requestTime.Token).ConfigureAwait(false); }
-                catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
+                catch (Exception failure) when (failure is IOException or OperationCanceledException or InvalidOperationException or ObjectDisposedException) { }
             }
-            finally { if (pipe.IsConnected) pipe.Disconnect(); }
+            finally { try { pipe.Disconnect(); } catch (InvalidOperationException) { } }
         }
     }
 }
