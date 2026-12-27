@@ -17,9 +17,11 @@ public sealed class DesktopEnrollmentAndRevocationCascadeTests
         await f.Coordinator.StepAsync();
 
         var approved = Assert.Single(f.Grants.ListLocally()).Grant!;
-        Assert.Equal(6, approved.Operations.Count);
+        Assert.Equal(8, approved.Operations.Count);
         Assert.Contains(ControlOperation.AuthorizeDesktop, approved.Operations);
         Assert.Contains(ControlOperation.Status, approved.Operations);
+        Assert.Contains(ControlOperation.UpdateCheck, approved.Operations);
+        Assert.Contains(ControlOperation.UpdateApply, approved.Operations);
     }
 
     [Fact]
