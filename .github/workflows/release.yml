@@ -108,10 +108,33 @@ jobs:
           "key_path=$keyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "out_dir=$outDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          [System.IO.File]::WriteAllText($keyPath, $env:COMPANION_RELEASE_PRIVATE_KEY_PEM.Trim() + "`n", (New-Object System.Text.UTF8Encoding($false)))
-          $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-          icacls $keyPath /inheritance:r /grant:r "${currentUser}:(R,W)" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to restrict temporary signing key ACL.' }
+          $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $security = New-Object System.Security.AccessControl.FileSecurity
+          $security.SetOwner($owner)
+          $security.SetAccessRuleProtection($true, $false)
+          $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $owner,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+          $security.AddAccessRule($rule)
+          $fileInfo = New-Object System.IO.FileInfo($keyPath)
+          $stream = [System.IO.FileSystemAclExtensions]::Create(
+            $fileInfo,
+            [System.IO.FileMode]::CreateNew,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.IO.FileShare]::None,
+            4096,
+            [System.IO.FileOptions]::None,
+            $security)
+          try {
+            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            $keyBytes = $utf8.GetBytes($env:COMPANION_RELEASE_PRIVATE_KEY_PEM.Trim() + "`n")
+            $stream.Write($keyBytes, 0, $keyBytes.Length)
+            $stream.Flush($true)
+            [Array]::Clear($keyBytes, 0, $keyBytes.Length)
+          } finally {
+            $stream.Dispose()
+          }
 
           # If the repository tracks its canonical public key, assert the secret key matches it before building.
           $trackedPublicKey = Join-Path $PWD 'packaging/release-public-key.pem'
