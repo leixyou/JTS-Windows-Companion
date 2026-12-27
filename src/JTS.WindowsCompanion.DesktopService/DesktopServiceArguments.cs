@@ -8,13 +8,17 @@ public enum DesktopServiceMode
     SessionHost = 1,
     UserAgent = 2,
     PairingPrompt = 3,
+    ApplyUpdate = 4,
 }
 
 public sealed record DesktopServiceLaunchOptions(
     DesktopServiceMode Mode,
     string? PipeName = null,
     int? SessionId = null,
-    string? SharedRootPath = null);
+    string? SharedRootPath = null,
+    string? UpdateStagingDirectory = null,
+    string? UpdateManifestPath = null,
+    string? UpdateProgramDirectory = null);
 
 public static class DesktopServiceArguments
 {
@@ -37,6 +41,7 @@ public static class DesktopServiceArguments
             "--session-host" => ParseSessionHostMode(args),
             "--user-agent" => ParseUserAgentMode(args),
             "--pairing-prompt" => ParsePairingPromptMode(args),
+            "--apply-update" => ParseApplyUpdateMode(args),
             _ => throw Invalid("DESKTOP_CLI_MODE_INVALID"),
         };
     }
@@ -131,6 +136,26 @@ public static class DesktopServiceArguments
         }
 
         throw Invalid("DESKTOP_CLI_PAIRING_PROMPT_ARGUMENTS_INVALID");
+    }
+
+    private static DesktopServiceLaunchOptions ParseApplyUpdateMode(string[] args)
+    {
+        if (args.Length != 7
+            || !string.Equals(args[1], "--staging", StringComparison.Ordinal)
+            || !string.Equals(args[3], "--manifest", StringComparison.Ordinal)
+            || !string.Equals(args[5], "--program-dir", StringComparison.Ordinal))
+        {
+            throw Invalid("DESKTOP_CLI_APPLY_UPDATE_ARGUMENTS_INVALID");
+        }
+
+        var staging = RequireSafeSharedRoot(args[2]);
+        var manifest = RequireSafeSharedRoot(args[4]);
+        var programDir = RequireSafeSharedRoot(args[6]);
+        return new DesktopServiceLaunchOptions(
+            DesktopServiceMode.ApplyUpdate,
+            UpdateStagingDirectory: staging,
+            UpdateManifestPath: manifest,
+            UpdateProgramDirectory: programDir);
     }
 
     private static string RequireSafePipeName(string? value)

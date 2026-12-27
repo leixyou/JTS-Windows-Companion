@@ -2,7 +2,7 @@ using JTS.WindowsCompanion.Runtime;
 
 namespace JTS.WindowsCompanion.Control;
 
-public enum ControlOperation { Status, Submit, Get, Cancel, Output, AuthorizeDesktop }
+public enum ControlOperation { Status, Submit, Get, Cancel, Output, AuthorizeDesktop, UpdateCheck, UpdateApply }
 
 /// <summary>Endpoint consent, loaded from a durable local provider; never relay admission or an RPC parameter.</summary>
 public sealed class ControlGrant
@@ -22,7 +22,7 @@ public sealed class ControlGrant
         if (ownerDeviceId is not { Length: 64 } || ownerDeviceId.Any(c => !"0123456789abcdef".Contains(c)) || grantId == Guid.Empty)
             throw new ArgumentException("An exact device and grant are required.");
         _operations = operations.ToHashSet(); _kinds = jobKinds.ToHashSet(StringComparer.Ordinal);
-        if (_operations.Count is 0 or > 6 || _operations.Any(o => !Enum.IsDefined(o)) || _kinds.Count > 32
+        if (_operations.Count is 0 or > 8 || _operations.Any(o => !Enum.IsDefined(o)) || _kinds.Count > 32
             || _kinds.Any(k => k is not { Length: >= 1 and <= 64 } || k.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_'))))
             throw new ArgumentException("Invalid control permission bounds.");
         OwnerDeviceId = ownerDeviceId; GrantId = grantId;

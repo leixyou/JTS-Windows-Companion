@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using JTS.WindowsCompanion.Desktop;
 using JTS.WindowsCompanion.Desktop.Wire;
+using JTS.WindowsCompanion.Updates;
 
 namespace JTS.WindowsCompanion.DesktopService;
 
@@ -68,6 +69,8 @@ public static class DesktopBrokerWire
     public const string OpenSessionCommand = "openSession";
     public const string RevokeAndDrainCommand = "revokeAndDrain";
     public const string PromptDirectPairingCommand = "promptDirectPairing";
+    public const string UpdateCheckCommand = "updateCheck";
+    public const string UpdateApplyCommand = "updateApply";
 
     public const string DecisionApproved = "approved";
     public const string DecisionRejected = "rejected";
@@ -249,6 +252,28 @@ public static class DesktopBrokerWire
                         controllerDeviceId,
                         sasCode,
                         expiresAt));
+            }
+
+            case UpdateCheckCommand:
+            case UpdateApplyCommand:
+            {
+                EnsureNullOrAbsent(root, "ownerDeviceId");
+                EnsureNullOrAbsent(root, "pairingId");
+                EnsureNullOrAbsent(root, "controlGrantId");
+                EnsureNullOrAbsent(root, "desktopGrantId");
+                EnsureNullOrAbsent(root, "targetBinding");
+                EnsureNullOrAbsent(root, "invitationId");
+                EnsureNullOrAbsent(root, "controllerName");
+                EnsureNullOrAbsent(root, "controllerDeviceId");
+                EnsureNullOrAbsent(root, "sasCode");
+                EnsureNullOrAbsent(root, "expiresAtUnixSeconds");
+
+                return new DesktopBrokerHandshakeRequest(
+                    Version: CurrentVersion,
+                    Command: command,
+                    OpenSession: null,
+                    RevokeAndDrain: null,
+                    PromptDirectPairing: null);
             }
 
             default:
@@ -461,6 +486,60 @@ public static class DesktopBrokerWire
     {
         var json = EncodePromptDecisionResponse(decision);
         await WriteRawFrameAsync(stream, json, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static byte[] EncodeUpdateStatusResponse(SelfUpdateStatusSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var normalized = SelfUpdateStatusSnapshot.Normalize(snapshot);
+
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            Indented = false,
+        }))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", CurrentVersion);
+            writer.WriteString("repository", normalized.Repository);
+            writer.WriteString("currentVersion", normalized.CurrentVersion);
+            writer.WriteString("currentReleaseId", normalized.CurrentReleaseId);
+            writer.WriteNumber("currentSequence", normalized.CurrentSequence);
+            writer.WriteBoolean("updateAvailable", normalized.UpdateAvailable);
+            WriteNullableString(writer, "latestVersion", normalized.LatestVersion);
+            WriteNullableString(writer, "latestReleaseId", normalized.LatestReleaseId);
+            if (normalized.LatestSequence.HasValue)
+                writer.WriteNumber("latestSequence", normalized.LatestSequence.Value);
+            else
+                writer.WriteNull("latestSequence");
+            writer.WriteString("state", normalized.State);
+            writer.WriteNumber("progressPercent", normalized.ProgressPercent);
+            WriteNullableString(writer, "lastErrorCode", normalized.LastErrorCode);
+            WriteNullableString(writer, "lastCheckedAtUtc", normalized.LastCheckedAtUtc);
+            WriteNullableString(writer, "lastUpdatedAtUtc", normalized.LastUpdatedAtUtc);
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    public static async ValueTask WriteUpdateStatusResponseAsync(
+        Stream stream,
+        SelfUpdateStatusSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var json = EncodeUpdateStatusResponse(snapshot);
+        await WriteRawFrameAsync(stream, json, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void WriteNullableString(Utf8JsonWriter writer, string propertyName, string? value)
+    {
+        if (value is null)
+            writer.WriteNull(propertyName);
+        else
+            writer.WriteString(propertyName, value);
     }
 
     public static bool IsValidPromptDecision(string? value)

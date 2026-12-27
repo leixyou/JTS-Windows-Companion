@@ -6,4 +6,7 @@
   <ItemGroup Condition="'$(CompanionReleasePublicKeyPath)' != ''">
     <EmbeddedResource Include="$(CompanionReleasePublicKeyPath)" LogicalName="JTS.Companion.ReleasePublicKey" />
   </ItemGroup>
+  <ItemGroup Condition="'$(CompanionReleaseSequence)' != ''">
+    <AssemblyMetadata Include="CompanionReleaseSequence" Value="$(CompanionReleaseSequence)" />
+  </ItemGroup>
 </Project>

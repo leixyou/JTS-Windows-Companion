@@ -41,7 +41,7 @@ jobs:
         shell: pwsh
         run: |
           $packageArtifacts = Join-Path $env:RUNNER_TEMP 'jts-next-package-restore'
-          foreach ($role in @('AuthorityService', 'WorkerRunner', 'AuthorityProvisioner', 'UnattendedSetup')) {
+          foreach ($role in @('AuthorityService', 'WorkerRunner', 'AuthorityProvisioner', 'DesktopService', 'UnattendedSetup')) {
             dotnet restore "src/JTS.WindowsCompanion.$role/JTS.WindowsCompanion.$role.csproj" --locked-mode --nologo --runtime win-x64 --artifacts-path $packageArtifacts -p:SelfContained=true -p:JtsNextPackageBuild=true
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

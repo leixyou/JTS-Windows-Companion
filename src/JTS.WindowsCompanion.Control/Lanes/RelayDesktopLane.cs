@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using JTS.WindowsCompanion.Pairing;
 using JTS.WindowsCompanion.Relay;
+using JTS.WindowsCompanion.Updates;
 
 namespace JTS.WindowsCompanion.Control;
 
@@ -86,6 +87,12 @@ public interface IDesktopBrokerClient
         DirectPairingPromptRequest request,
         CancellationToken cancellationToken = default)
         => Task.FromResult(DirectPairingPromptDecisions.Unavailable);
+
+    Task<SelfUpdateStatusSnapshot> CheckSelfUpdateAsync(CancellationToken cancellationToken = default)
+        => Task.FromException<SelfUpdateStatusSnapshot>(new ControlProtocolException(SelfUpdateErrorCodes.Unavailable));
+
+    Task<SelfUpdateStatusSnapshot> ApplySelfUpdateAsync(CancellationToken cancellationToken = default)
+        => Task.FromException<SelfUpdateStatusSnapshot>(new ControlProtocolException(SelfUpdateErrorCodes.Unavailable));
 }
 
 /// <summary>Portable Named Pipe client speaking the `JTSCompanionDesktopBroker25` v1 handshake contract.</summary>
@@ -261,6 +268,143 @@ public sealed class NamedPipeDesktopBrokerClient : IDesktopBrokerClient
         {
             return DirectPairingPromptDecisions.Unavailable;
         }
+    }
+
+    public Task<SelfUpdateStatusSnapshot> CheckSelfUpdateAsync(CancellationToken cancellationToken = default)
+        => ExecuteSelfUpdateBrokerCommandAsync("updateCheck", cancellationToken);
+
+    public Task<SelfUpdateStatusSnapshot> ApplySelfUpdateAsync(CancellationToken cancellationToken = default)
+        => ExecuteSelfUpdateBrokerCommandAsync("updateApply", cancellationToken);
+
+    private async Task<SelfUpdateStatusSnapshot> ExecuteSelfUpdateBrokerCommandAsync(
+        string command,
+        CancellationToken cancellationToken)
+    {
+        await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectDeadline.CancelAfter(_connectTimeout);
+            await pipe.ConnectAsync(connectDeadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            throw new ControlProtocolException(SelfUpdateErrorCodes.Unavailable);
+        }
+
+        using var opDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        opDeadline.CancelAfter(TimeSpan.FromSeconds(14));
+
+        var requestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = 1,
+            command,
+        });
+        await WriteHandshakeFrameAsync(pipe, requestBytes, opDeadline.Token).ConfigureAwait(false);
+        await ReadAndVerifyHandshakeReplyAsync(pipe, SelfUpdateErrorCodes.Unavailable, opDeadline.Token).ConfigureAwait(false);
+        return await ReadUpdateStatusReplyAsync(pipe, opDeadline.Token).ConfigureAwait(false);
+    }
+
+    private static async Task<SelfUpdateStatusSnapshot> ReadUpdateStatusReplyAsync(Stream pipe, CancellationToken token)
+    {
+        var header = new byte[4];
+        await pipe.ReadExactlyAsync(header, token).ConfigureAwait(false);
+        var length = BinaryPrimitives.ReadUInt32BigEndian(header);
+        if (length is < 1 or > MaximumHandshakeFrameBytes)
+            throw new ControlProtocolException("DESKTOP_BROKER_FRAME_LIMIT");
+
+        var body = new byte[length];
+        await pipe.ReadExactlyAsync(body, token).ConfigureAwait(false);
+        if (body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF)
+            throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID");
+        try { _ = DesktopGrantWire.StrictUtf8.GetString(body); }
+        catch (ArgumentException) { throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID"); }
+
+        using var doc = ControlWire.Parse(body);
+        var root = doc.RootElement;
+        ControlWire.Fields(
+            root,
+            "version",
+            "repository",
+            "currentVersion",
+            "currentReleaseId",
+            "currentSequence",
+            "updateAvailable",
+            "latestVersion",
+            "latestReleaseId",
+            "latestSequence",
+            "state",
+            "progressPercent",
+            "lastErrorCode",
+            "lastCheckedAtUtc",
+            "lastUpdatedAtUtc");
+
+        if (ControlWire.Integer(root, "version") != 1)
+            throw new ControlProtocolException("DESKTOP_BROKER_VERSION_UNSUPPORTED");
+
+        var repository = ControlWire.Text(root, "repository", 128);
+        var currentVersion = ControlWire.Text(root, "currentVersion", 64);
+        var currentReleaseId = ControlWire.Text(root, "currentReleaseId", 64);
+        var currentSequence = ControlWire.Integer(root, "currentSequence");
+        var updateAvailable = ControlWire.Boolean(root, "updateAvailable");
+        var latestVersion = ReadOptionalText(root, "latestVersion", 64);
+        var latestReleaseId = ReadOptionalText(root, "latestReleaseId", 64);
+        var latestSequence = ReadOptionalInteger(root, "latestSequence");
+        var state = ControlWire.Text(root, "state", 32);
+        var progressPercent = checked((int)ControlWire.Integer(root, "progressPercent"));
+        var lastErrorCode = ReadOptionalText(root, "lastErrorCode", 64);
+        var lastCheckedAtUtc = ReadOptionalText(root, "lastCheckedAtUtc", 64);
+        var lastUpdatedAtUtc = ReadOptionalText(root, "lastUpdatedAtUtc", 64);
+
+        if (currentSequence < 0
+            || (latestSequence.HasValue && latestSequence.Value < 1)
+            || !SelfUpdateStates.IsValid(state)
+            || progressPercent is < 0 or > 100
+            || (lastErrorCode is not null && !SelfUpdateErrorCodes.IsValidCode(lastErrorCode)))
+        {
+            throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID");
+        }
+
+        return new SelfUpdateStatusSnapshot(
+            repository,
+            currentVersion,
+            currentReleaseId,
+            currentSequence,
+            updateAvailable,
+            latestVersion,
+            latestReleaseId,
+            latestSequence,
+            state,
+            progressPercent,
+            lastErrorCode,
+            lastCheckedAtUtc,
+            lastUpdatedAtUtc);
+    }
+
+    private static string? ReadOptionalText(JsonElement root, string key, int maximumLength)
+    {
+        var prop = root.GetProperty(key);
+        return prop.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.String => ControlWire.Text(root, key, maximumLength),
+            _ => throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID"),
+        };
+    }
+
+    private static long? ReadOptionalInteger(JsonElement root, string key)
+    {
+        var prop = root.GetProperty(key);
+        return prop.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.Number => ControlWire.Integer(root, key),
+            _ => throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID"),
+        };
     }
 
     private static async Task<string> ReadPromptDecisionReplyAsync(Stream pipe, CancellationToken token)

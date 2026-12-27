@@ -388,7 +388,8 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 waitForRelayAdmission: true,
                 desktopGrants: desktopGrants,
                 desktopAuthorization: desktopAuthorization,
-                desktopBroker: desktopBroker);
+                desktopBroker: desktopBroker,
+                selfUpdate: new BrokerSelfUpdateHandler(desktopBroker));
 
             DirectLanServer? directLan = null;
             DirectMdnsAdvertiser? directMdns = null;

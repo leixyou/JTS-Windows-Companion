@@ -1,0 +1,198 @@
+name: Build and publish signed Windows Companion release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 2.5.1, without leading v)'
+        required: true
+        type: string
+      sequence:
+        description: 'Optional strictly increasing integer update sequence (defaults to UTC epoch seconds)'
+        required: false
+        type: string
+      min_sequence:
+        description: 'Minimum current sequence eligible to self-update (default 0)'
+        required: false
+        default: '0'
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.401
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve release parameters and validate signing secret
+        id: params
+        shell: pwsh
+        env:
+          HAS_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_PRIVATE_KEY_PEM != '' }}
+        run: |
+          if ($env:HAS_RELEASE_KEY -ne 'true') {
+            throw 'Missing required repository secret COMPANION_RELEASE_PRIVATE_KEY_PEM.'
+          }
+
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            $version = '${{ inputs.version }}'.Trim()
+            $tag = if ($version.StartsWith('v')) { $version } else { "v$version" }
+            $version = $tag.TrimStart('v')
+            $seqInput = '${{ inputs.sequence }}'.Trim()
+            $minSeq = '${{ inputs.min_sequence }}'.Trim()
+          } else {
+            $tag = '${{ github.ref_name }}'.Trim()
+            $version = $tag.TrimStart('v')
+            $seqInput = ''
+            $minSeq = '0'
+          }
+
+          if ($version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
+            throw "Invalid release version: $version"
+          }
+
+          if ([string]::IsNullOrWhiteSpace($seqInput)) {
+            $sequence = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()
+          } else {
+            if ($seqInput -notmatch '^[1-9][0-9]{0,17}$') {
+              throw "Invalid update sequence: $seqInput"
+            }
+            $sequence = $seqInput
+          }
+
+          if ($minSeq -notmatch '^[0-9]{1,18}$') {
+            throw "Invalid min_sequence: $minSeq"
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sequence=$sequence" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "min_sequence=$minSeq" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Verify locked packaging graphs
+        shell: pwsh
+        run: |
+          $packageArtifacts = Join-Path $env:RUNNER_TEMP 'jts-release-lock-verify'
+          foreach ($role in @('AuthorityService', 'WorkerRunner', 'AuthorityProvisioner', 'DesktopService', 'UnattendedSetup')) {
+            dotnet restore "src/JTS.WindowsCompanion.$role/JTS.WindowsCompanion.$role.csproj" --locked-mode --nologo --runtime win-x64 --artifacts-path $packageArtifacts -p:SelfContained=true -p:JtsNextPackageBuild=true
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build signed Windows Companion setup and self-update bundle
+        id: build
+        shell: pwsh
+        env:
+          COMPANION_RELEASE_PRIVATE_KEY_PEM: ${{ secrets.COMPANION_RELEASE_PRIVATE_KEY_PEM }}
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP ("jts-release-key-" + [Guid]::NewGuid().ToString("N") + ".pem")
+          $outDir = Join-Path $env:RUNNER_TEMP ("jts-release-out-" + [Guid]::NewGuid().ToString("N"))
+          "key_path=$keyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "out_dir=$outDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          [System.IO.File]::WriteAllText($keyPath, $env:COMPANION_RELEASE_PRIVATE_KEY_PEM.Trim() + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          icacls $keyPath /inheritance:r /grant:r "${currentUser}:(R,W)" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to restrict temporary signing key ACL.' }
+
+          # If the repository tracks its canonical public key, assert the secret key matches it before building.
+          $trackedPublicKey = Join-Path $PWD 'packaging/release-public-key.pem'
+          if (Test-Path $trackedPublicKey) {
+            $toolOut = Join-Path $env:RUNNER_TEMP 'jts-key-check-tool'
+            $exportedPub = Join-Path $env:RUNNER_TEMP 'jts-exported-pub.pem'
+            dotnet build tools/JTS.WindowsCompanion.ReleaseManifestTool/JTS.WindowsCompanion.ReleaseManifestTool.csproj -c Release --nologo -o $toolOut
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet "$toolOut/JTS.WindowsCompanion.ReleaseManifestTool.dll" public-key --private-key $keyPath --output $exportedPub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $expectedText = (Get-Content -Raw $trackedPublicKey).Replace("`r`n", "`n").Trim()
+            $actualText = (Get-Content -Raw $exportedPub).Replace("`r`n", "`n").Trim()
+            Remove-Item -Force -ErrorAction SilentlyContinue $exportedPub
+            if ($expectedText -ne $actualText) {
+              throw 'Secret signing key does not match packaging/release-public-key.pem. Refusing to publish mismatched key.'
+            }
+          }
+
+          $dotnetPath = (Get-Command dotnet).Source
+          python scripts/build_companion_next_setup.py `
+            --dotnet $dotnetPath `
+            --tool-dotnet $dotnetPath `
+            --output $outDir `
+            --release-key $keyPath `
+            --release-id "${{ steps.params.outputs.version }}" `
+            --version "${{ steps.params.outputs.version }}" `
+            --update-sequence "${{ steps.params.outputs.sequence }}" `
+            --min-update-sequence "${{ steps.params.outputs.min_sequence }}" `
+            --repository "${{ github.repository }}" `
+            --emit-update-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Scrub temporary signing key
+        if: always()
+        shell: pwsh
+        run: |
+          $keyPath = '${{ steps.build.outputs.key_path }}'
+          if ($keyPath -and (Test-Path $keyPath)) {
+            $len = (Get-Item $keyPath).Length
+            [System.IO.File]::WriteAllBytes($keyPath, (New-Object byte[] $len))
+            Remove-Item -Force -ErrorAction SilentlyContinue $keyPath
+          }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ steps.params.outputs.tag }}'
+          $version = '${{ steps.params.outputs.version }}'
+          $sequence = '${{ steps.params.outputs.sequence }}'
+          $outDir = '${{ steps.build.outputs.out_dir }}'
+
+          $setupExe = Join-Path $outDir 'JTS-Windows-Companion-2.5-RELEASE-CANDIDATE-win-x64.exe'
+          $updateZip = Join-Path $outDir "JTS-Windows-Companion-$version-update-win-x64.zip"
+          $updateManifest = Join-Path $outDir "JTS-Windows-Companion-$version-update.json"
+          $checksums = Join-Path $outDir 'SHA256SUMS'
+          $evidence = Join-Path $outDir 'packaging-evidence.json'
+
+          foreach ($artifact in @($setupExe, $updateZip, $updateManifest, $checksums, $evidence)) {
+            if (-not (Test-Path $artifact)) {
+              throw "Missing expected release artifact: $artifact"
+            }
+          }
+
+          $notes = @"
+          ## JTS Windows Companion $version
+
+          - **Update sequence**: ``$sequence``
+          - **First-time install**: Run ``JTS-Windows-Companion-2.5-RELEASE-CANDIDATE-win-x64.exe`` once (UAC required) to install the Companion services pinned to this release trust key.
+          - **Subsequent updates**: Trigger zero-UAC cryptographically verified self-updates directly from Mac **JTS Terminal → Companion Devices** or ``jts_device_status(action: "updateApply")``.
+          - Every update binary and DLL is verified against the compiled-in P-256 release public key, monotonic anti-rollback sequence, and automatic health-check rollback.
+          "@
+
+          $exists = $false
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $tag $setupExe $updateZip $updateManifest $checksums $evidence --clobber
+          } else {
+            gh release create $tag $setupExe $updateZip $updateManifest $checksums $evidence --title "JTS Windows Companion $version" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

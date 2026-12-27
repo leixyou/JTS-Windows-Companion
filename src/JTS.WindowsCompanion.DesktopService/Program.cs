@@ -32,6 +32,7 @@ try
         DesktopServiceMode.SessionHost => await SessionHostRunner.RunAsync(launchOptions, shutdown.Token).ConfigureAwait(false),
         DesktopServiceMode.UserAgent => await UserAgentRunner.RunAsync(launchOptions, shutdown.Token).ConfigureAwait(false),
         DesktopServiceMode.PairingPrompt => await PairingPromptRunner.RunAsync(launchOptions, shutdown.Token).ConfigureAwait(false),
+        DesktopServiceMode.ApplyUpdate => await SelfUpdateRunner.RunAsync(launchOptions, shutdown.Token).ConfigureAwait(false),
         _ => 11,
     };
 }

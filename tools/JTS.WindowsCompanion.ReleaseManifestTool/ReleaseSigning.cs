@@ -41,6 +41,63 @@ internal static class ReleaseSigning
     internal static void SignBundleManifest(string privateKeyPath, string releaseId, IReadOnlyList<string> files, string outputPath)
         => Sign(privateKeyPath, releaseId, files, outputPath, schemaVersion: 2);
 
+    internal static void SignUpdateManifest(
+        string privateKeyPath,
+        string repository,
+        string releaseId,
+        string version,
+        long sequence,
+        string assetPath,
+        string outputPath,
+        long minimumCurrentSequence = 0)
+    {
+        var repoParts = repository.Split('/');
+        if (repoParts.Length != 2 || !IsPortableName(repoParts[0], 60) || !IsPortableName(repoParts[1], 64))
+            throw new ArgumentException("Repository must be in owner/repo format.");
+        if (!IsPortableName(releaseId, 64) || !IsPortableName(version, 64))
+            throw new ArgumentException("Valid releaseId and version are required.");
+        if (sequence < 1 || minimumCurrentSequence < 0 || minimumCurrentSequence > sequence)
+            throw new ArgumentException("Invalid update sequence bounds.");
+
+        var assetInfo = new FileInfo(assetPath);
+        if (!assetInfo.Exists || assetInfo.LinkTarget is not null || assetInfo.Length is < 1 or > 512L * 1024 * 1024)
+            throw new ArgumentException("A regular non-empty update archive file is required.");
+        var assetName = Path.GetFileName(assetPath);
+        if (!IsPortableName(assetName, 128) || !assetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Update asset filename must be a portable .zip name.");
+
+        string assetSha256;
+        long assetSize;
+        using (var stream = new FileStream(assetPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            assetSize = stream.Length;
+            assetSha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            repository,
+            releaseId,
+            version,
+            sequence,
+            publishedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture),
+            assetName,
+            assetSha256,
+            assetSize,
+            minimumCurrentSequence,
+        });
+
+        using var key = LoadPrivateKey(privateKeyPath);
+        var signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var envelope = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            payload = Convert.ToBase64String(payload),
+            signature = Convert.ToBase64String(signature),
+        });
+        WriteNew(outputPath, envelope);
+    }
+
     private static void Sign(string privateKeyPath, string releaseId, IReadOnlyList<string> files, string outputPath, int schemaVersion)
     {
         if (!IsPortableName(releaseId, 64))

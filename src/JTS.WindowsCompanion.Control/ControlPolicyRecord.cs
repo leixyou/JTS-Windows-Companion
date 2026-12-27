@@ -67,7 +67,7 @@ internal static class ControlPolicyCodec
             if (value.ValueKind != JsonValueKind.Null)
             {
                 ControlWire.Fields(value, "expiresAt", "allowDisconnected", "operations", "jobKinds");
-                var ops = Strings(value, "operations", 6, 32).Select(ControlWire.Operation).ToArray();
+                var ops = Strings(value, "operations", 8, 32).Select(ControlWire.Operation).ToArray();
                 var kinds = Strings(value, "jobKinds", 32, 64);
                 grant = new(owner, id, DateTimeOffset.FromUnixTimeMilliseconds(ControlWire.Integer(value, "expiresAt")),
                     ops, kinds, ControlWire.Boolean(value, "allowDisconnected"));

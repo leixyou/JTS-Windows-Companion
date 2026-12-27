@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +17,56 @@ public static class ReleaseManifestTrust
     private const int MaximumEnvelopeBytes = 64 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    public static bool HasEmbeddedPublicKey
+    {
+        get
+        {
+            using var resource = typeof(ReleaseManifestTrust).Assembly.GetManifestResourceStream(PublicKeyResource);
+            return resource is { Length: > 0 and <= 4096 };
+        }
+    }
+
+    public static string ReadEmbeddedPublicKeyPem()
+    {
+        using var resource = typeof(ReleaseManifestTrust).Assembly.GetManifestResourceStream(PublicKeyResource)
+            ?? throw new UnauthorizedAccessException("This build has no embedded Companion release trust key.");
+        if (resource.Length is <= 0 or > 4096)
+            throw new UnauthorizedAccessException("The embedded Companion release trust key is invalid.");
+        using var reader = new StreamReader(resource, StrictUtf8, detectEncodingFromByteOrderMarks: false);
+        return reader.ReadToEnd();
+    }
+
+    public static long EmbeddedReleaseSequence
+    {
+        get
+        {
+            foreach (var attr in typeof(ReleaseManifestTrust).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+            {
+                if (string.Equals(attr.Key, "CompanionReleaseSequence", StringComparison.Ordinal)
+                    && long.TryParse(attr.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+                    && parsed >= 0)
+                {
+                    return parsed;
+                }
+            }
+            return 0;
+        }
+    }
+
+    public static string EmbeddedReleaseVersion
+    {
+        get
+        {
+            var info = typeof(ReleaseManifestTrust).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info))
+            {
+                var plus = info.IndexOf('+', StringComparison.Ordinal);
+                return plus > 0 ? info[..plus] : info;
+            }
+            return typeof(ReleaseManifestTrust).Assembly.GetName().Version?.ToString(3) ?? "2.5.0";
+        }
+    }
+
     public static VerifiedReleaseManifest LoadForExecutable(string executablePath)
     {
         var fullPath = Path.GetFullPath(executablePath);
@@ -31,14 +83,7 @@ public static class ReleaseManifestTrust
     }
 
     public static VerifiedReleaseManifest VerifyUsingEmbeddedKey(byte[] envelope)
-    {
-        using var resource = typeof(ReleaseManifestTrust).Assembly.GetManifestResourceStream(PublicKeyResource)
-            ?? throw new UnauthorizedAccessException("This build has no embedded Companion release trust key.");
-        if (resource.Length is <= 0 or > 4096)
-            throw new UnauthorizedAccessException("The embedded Companion release trust key is invalid.");
-        using var reader = new StreamReader(resource, StrictUtf8, detectEncodingFromByteOrderMarks: false);
-        return Verify(envelope, reader.ReadToEnd());
-    }
+        => Verify(envelope, ReadEmbeddedPublicKeyPem());
 
     /// <summary>Explicit-key entry point for publishing tools and isolated tests, not runtime configuration.</summary>
     public static VerifiedReleaseManifest Verify(byte[] envelope, string publicKeyPem)

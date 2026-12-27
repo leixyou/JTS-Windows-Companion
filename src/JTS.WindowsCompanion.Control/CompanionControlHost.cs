@@ -9,6 +9,7 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
     private readonly object _gate = new();
     private readonly IControlGrantProvider _grants;
     private readonly IDesktopAuthorizationHandler? _desktopAuthorization;
+    private readonly ISelfUpdateHandler? _selfUpdate;
     private readonly TimeProvider _clock;
     private readonly DurableJobRuntime _runtime;
     private readonly ControlDispatcher _dispatcher;
@@ -21,10 +22,12 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
     private bool _stopping;
 
     public CompanionControlHost(DurableJobStore store, IControlGrantProvider grants, IJobExecutor executor,
-        TimeProvider? clock = null, IDesktopAuthorizationHandler? desktopAuthorization = null)
+        TimeProvider? clock = null, IDesktopAuthorizationHandler? desktopAuthorization = null,
+        ISelfUpdateHandler? selfUpdate = null)
     {
         _grants = grants ?? throw new ArgumentNullException(nameof(grants)); _clock = clock ?? TimeProvider.System;
         _desktopAuthorization = desktopAuthorization;
+        _selfUpdate = selfUpdate;
         _runtime = new DurableJobRuntime(store, this, executor, _clock);
         _dispatcher = new ControlDispatcher(this, store, _runtime);
         _scheduler = Task.Run(ScheduleAsync);
@@ -32,6 +35,7 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
     }
 
     internal IDesktopAuthorizationHandler? DesktopAuthorization => _desktopAuthorization;
+    internal ISelfUpdateHandler? SelfUpdate => _selfUpdate;
 
     public Task Completion => _scheduler;
 
@@ -169,19 +173,32 @@ public sealed partial class CompanionControlHost : IAsyncDisposable, IJobGrantAu
         }
     }
 
-    internal bool AllowsOperation(ControlGrant grant, ControlOperation operation)
-        => operation == ControlOperation.AuthorizeDesktop
-            ? _desktopAuthorization is not null && (grant.Allows(ControlOperation.AuthorizeDesktop) || grant.Allows(ControlOperation.Status))
-            : grant.Allows(operation);
+    internal bool AllowsOperation(ControlGrant grant, ControlOperation operation) => operation switch
+    {
+        ControlOperation.AuthorizeDesktop => _desktopAuthorization is not null
+            && (grant.Allows(ControlOperation.AuthorizeDesktop) || grant.Allows(ControlOperation.Status)),
+        ControlOperation.UpdateCheck => _selfUpdate is not null
+            && (grant.Allows(ControlOperation.UpdateCheck) || grant.Allows(ControlOperation.Status)),
+        ControlOperation.UpdateApply => _selfUpdate is not null
+            && (grant.Allows(ControlOperation.UpdateApply) || (grant.Allows(ControlOperation.Status) && grant.Allows(ControlOperation.Submit))),
+        _ => grant.Allows(operation),
+    };
 
     internal string[] GetCapabilities(ControlGrant grant)
     {
         var names = grant.Operations
-            .Where(op => op != ControlOperation.AuthorizeDesktop || _desktopAuthorization is not null)
+            .Where(op => (op != ControlOperation.AuthorizeDesktop || _desktopAuthorization is not null)
+                && (op is not (ControlOperation.UpdateCheck or ControlOperation.UpdateApply) || _selfUpdate is not null))
             .Select(ControlWire.Name)
             .ToHashSet(StringComparer.Ordinal);
         if (_desktopAuthorization is not null && grant.Allows(ControlOperation.Status))
             names.Add(ControlWire.Name(ControlOperation.AuthorizeDesktop));
+        if (_selfUpdate is not null && grant.Allows(ControlOperation.Status))
+        {
+            names.Add(ControlWire.Name(ControlOperation.UpdateCheck));
+            if (grant.Allows(ControlOperation.Submit))
+                names.Add(ControlWire.Name(ControlOperation.UpdateApply));
+        }
         return names.Order(StringComparer.Ordinal).ToArray();
     }
 

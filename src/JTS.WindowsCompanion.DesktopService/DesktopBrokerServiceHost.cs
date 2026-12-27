@@ -4,6 +4,7 @@ using System.Text.Json;
 using JTS.WindowsCompanion.Desktop;
 using JTS.WindowsCompanion.Desktop.Capture;
 using JTS.WindowsCompanion.Desktop.Wire;
+using JTS.WindowsCompanion.Updates;
 
 namespace JTS.WindowsCompanion.DesktopService;
 
@@ -32,6 +33,7 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
     private readonly IDesktopBrokerCallerVerifier _callerVerifier;
     private readonly IDesktopEnvironmentProbe _environmentProbe;
     private readonly IDesktopChildProcessLauncher _childLauncher;
+    private readonly ISelfUpdateBrokerHandler? _selfUpdateHandler;
 
     private readonly SemaphoreSlim _topologyGate = new(1, 1);
     private readonly SemaphoreSlim _pairingPromptGate = new(1, 1);
@@ -48,7 +50,8 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
         DesktopBrokerServiceOptions options,
         IDesktopBrokerCallerVerifier callerVerifier,
         IDesktopEnvironmentProbe environmentProbe,
-        IDesktopChildProcessLauncher childLauncher)
+        IDesktopChildProcessLauncher childLauncher,
+        ISelfUpdateBrokerHandler? selfUpdateHandler = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!DesktopServiceArguments.IsSafeLocalPipeName(options.PipeName))
@@ -69,6 +72,7 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
         _callerVerifier = callerVerifier ?? throw new ArgumentNullException(nameof(callerVerifier));
         _environmentProbe = environmentProbe ?? throw new ArgumentNullException(nameof(environmentProbe));
         _childLauncher = childLauncher ?? throw new ArgumentNullException(nameof(childLauncher));
+        _selfUpdateHandler = selfUpdateHandler;
     }
 
     public string PipeName => _options.PipeName;
@@ -233,7 +237,74 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
             if (handshake.Command == DesktopBrokerWire.PromptDirectPairingCommand && handshake.PromptDirectPairing is not null)
             {
                 await ServePromptDirectPairingAsync(pipe, handshake.PromptDirectPairing, serverStoppingToken).ConfigureAwait(false);
+                return;
             }
+
+            if (handshake.Command is DesktopBrokerWire.UpdateCheckCommand or DesktopBrokerWire.UpdateApplyCommand)
+            {
+                await ServeSelfUpdateCommandAsync(pipe, handshake.Command, serverStoppingToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ServeSelfUpdateCommandAsync(
+        NamedPipeServerStream pipe,
+        string command,
+        CancellationToken serverStoppingToken)
+    {
+        if (_selfUpdateHandler is null)
+        {
+            await TryWriteTerminalBrokerReplyAsync(
+                pipe,
+                DesktopBrokerHandshakeResponse.Failure(SelfUpdateErrorCodes.Unavailable),
+                serverStoppingToken).ConfigureAwait(false);
+            return;
+        }
+
+        SelfUpdateStatusSnapshot snapshot;
+        try
+        {
+            using var opCts = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+            opCts.CancelAfter(TimeSpan.FromSeconds(14));
+            snapshot = command == DesktopBrokerWire.UpdateApplyCommand
+                ? await _selfUpdateHandler.StartApplyAsync(opCts.Token).ConfigureAwait(false)
+                : await _selfUpdateHandler.CheckAsync(opCts.Token).ConfigureAwait(false);
+        }
+        catch (SelfUpdateException ex)
+        {
+            await TryWriteTerminalBrokerReplyAsync(
+                pipe,
+                DesktopBrokerHandshakeResponse.Failure(ex.Code),
+                serverStoppingToken).ConfigureAwait(false);
+            return;
+        }
+        catch (OperationCanceledException) when (serverStoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch
+        {
+            await TryWriteTerminalBrokerReplyAsync(
+                pipe,
+                DesktopBrokerHandshakeResponse.Failure(SelfUpdateErrorCodes.ApplyFailed),
+                serverStoppingToken).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            using var replyTimeout = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+            replyTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            await DesktopBrokerWire.WriteResponseAsync(pipe, DesktopBrokerHandshakeResponse.Success(), replyTimeout.Token).ConfigureAwait(false);
+            await DesktopBrokerWire.WriteUpdateStatusResponseAsync(pipe, snapshot, replyTimeout.Token).ConfigureAwait(false);
+
+            using var eofWait = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+            eofWait.CancelAfter(TimeSpan.FromSeconds(2));
+            var probe = new byte[1];
+            _ = await pipe.ReadAsync(probe, eofWait.Token).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 

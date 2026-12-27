@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using JTS.WindowsCompanion.Runtime;
+using JTS.WindowsCompanion.Updates;
 
 namespace JTS.WindowsCompanion.Control;
 
@@ -37,6 +38,7 @@ internal sealed class ControlDispatcher(CompanionControlHost host, DurableJobSto
                     _ = await host.RequireGrantAsync(owner, grant, operation, deadline.Token).ConfigureAwait(false);
                 }
                 catch (ControlProtocolException error) { code = error.Code; }
+                catch (SelfUpdateException error) { code = error.Code; }
                 catch (JobRuntimeException error) { code = SafeJobCode(error.Code); }
                 catch (OperationCanceledException) { throw; }
                 catch { code = "CONTROL_OPERATION_FAILED"; }
@@ -64,6 +66,15 @@ internal sealed class ControlDispatcher(CompanionControlHost host, DurableJobSto
         {
             var handler = host.DesktopAuthorization ?? throw new ControlProtocolException("CONTROL_GRANT_REJECTED");
             return await handler.AuthorizeAsync(owner, grantId, args, token).ConfigureAwait(false);
+        }
+        if (op is ControlOperation.UpdateCheck or ControlOperation.UpdateApply)
+        {
+            ControlWire.Fields(args);
+            var handler = host.SelfUpdate ?? throw new ControlProtocolException(SelfUpdateErrorCodes.Unavailable);
+            var snapshot = op == ControlOperation.UpdateApply
+                ? await handler.ApplyUpdateAsync(token).ConfigureAwait(false)
+                : await handler.CheckUpdateAsync(token).ConfigureAwait(false);
+            return UpdateSnapshot(SelfUpdateStatusSnapshot.Normalize(snapshot));
         }
         if (op == ControlOperation.Submit)
         {
@@ -117,6 +128,23 @@ internal sealed class ControlDispatcher(CompanionControlHost host, DurableJobSto
         startedAtUnixMilliseconds = snapshot.StartedAt?.ToUnixTimeMilliseconds(),
         completedAtUnixMilliseconds = snapshot.CompletedAt?.ToUnixTimeMilliseconds(), resultCode = snapshot.ResultCode,
         outputBytes = snapshot.OutputBytes, dataExpired = snapshot.DataExpired,
+    };
+
+    private static object UpdateSnapshot(SelfUpdateStatusSnapshot snapshot) => new
+    {
+        repository = snapshot.Repository,
+        currentVersion = snapshot.CurrentVersion,
+        currentReleaseId = snapshot.CurrentReleaseId,
+        currentSequence = snapshot.CurrentSequence,
+        updateAvailable = snapshot.UpdateAvailable,
+        latestVersion = snapshot.LatestVersion,
+        latestReleaseId = snapshot.LatestReleaseId,
+        latestSequence = snapshot.LatestSequence,
+        state = snapshot.State,
+        progressPercent = snapshot.ProgressPercent,
+        lastErrorCode = snapshot.LastErrorCode,
+        lastCheckedAtUtc = snapshot.LastCheckedAtUtc,
+        lastUpdatedAtUtc = snapshot.LastUpdatedAtUtc,
     };
     private static string SafeJobCode(string code) => code switch
     {

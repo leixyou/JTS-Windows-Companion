@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using JTS.WindowsCompanion.Desktop.Capture;
+using JTS.WindowsCompanion.Security;
 using JTS.WindowsCompanion.WorkerService;
 
 namespace JTS.WindowsCompanion.DesktopService;
@@ -93,6 +94,11 @@ internal sealed class WindowsDesktopServiceHost : IDisposable
             // 2. Lock own executable via embedded Release Manifest trust for the entire service lifetime.
             var selfPath = Environment.ProcessPath ?? throw new UnauthorizedAccessException("DESKTOP_PROCESS_PATH_MISSING");
             using var selfExecutableLock = WindowsServiceProgramTrust.Open(selfPath, CompanionServiceProgram.Desktop);
+            var runningRelease = ReleaseManifestTrust.LoadForExecutable(selfPath);
+            var programDir = Path.GetDirectoryName(Path.GetFullPath(selfPath))
+                ?? throw new UnauthorizedAccessException("DESKTOP_PROCESS_PATH_MISSING");
+            var updateRoot = Path.Combine(DesktopAuthorityConfig.GetDefaultCompanionRoot(), ".update");
+            SelfUpdateRunner.CleanupStaleUpdateArtifacts(updateRoot);
 
             // 3. Load AuthoritySid and pipe configuration from %ProgramData%\JTS Terminal\Companion25\authority\authority.json.
             var authorityConfig = DesktopAuthorityConfig.LoadFromFile(DesktopAuthorityConfig.GetDefaultAuthorityConfigPath());
@@ -106,12 +112,19 @@ internal sealed class WindowsDesktopServiceHost : IDisposable
 
             var callerVerifier = new ScmAuthorityCallerVerifier(authorityConfig.AuthoritySid);
             var childLauncher = new Win32DesktopChildProcessLauncher(selfExecutableLock);
+            using var selfUpdateManager = new SelfUpdateManager(
+                programDirectory: programDir,
+                updateRootDirectory: updateRoot,
+                runningReleaseId: runningRelease.ReleaseId,
+                runningVersion: ReleaseManifestTrust.EmbeddedReleaseVersion,
+                embeddedSequence: ReleaseManifestTrust.EmbeddedReleaseSequence);
 
             var broker = new DesktopBrokerServiceHost(
                 brokerOptions,
                 callerVerifier,
                 Win32DesktopEnvironmentProbe.Instance,
-                childLauncher);
+                childLauncher,
+                selfUpdateManager);
 
             try
             {

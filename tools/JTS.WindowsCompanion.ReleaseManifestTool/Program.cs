@@ -8,6 +8,7 @@ internal static class Program
           public-key --private-key <private.pem> --output <new-public.pem>
           sign --private-key <private.pem> --release-id <id> --output <new-release.json> --file <payload.exe> [--file <payload.exe> ...]
           sign-bundle --private-key <private.pem> --release-id <id> --output <new-release.json> --file <payload.exe-or-dll> [--file <payload.exe-or-dll> ...]
+          sign-update --private-key <private.pem> --repository <owner/repo> --release-id <id> --version <semver> --sequence <int> --asset <update.zip> --output <new-update.json> [--min-sequence <int>]
         Private keys are never printed or copied into release artifacts. Outputs must not exist.
         """;
 
@@ -39,9 +40,12 @@ internal static class Program
                 "keygen" => new[] { "--private-key" },
                 "public-key" => new[] { "--private-key", "--output" },
                 "sign" or "sign-bundle" => new[] { "--private-key", "--release-id", "--output" },
+                "sign-update" => new[] { "--private-key", "--repository", "--release-id", "--version", "--sequence", "--asset", "--output" },
                 _ => throw new ArgumentException("Unknown command."),
             };
-            if (options.Count != allowed.Length || allowed.Any(name => !options.ContainsKey(name))
+            var optional = args[0] == "sign-update" ? new[] { "--min-sequence" } : Array.Empty<string>();
+            if (allowed.Any(name => !options.ContainsKey(name))
+                || options.Keys.Any(name => !allowed.Contains(name, StringComparer.Ordinal) && !optional.Contains(name, StringComparer.Ordinal))
                 || (args[0] is not ("sign" or "sign-bundle") && files.Count != 0))
                 throw new ArgumentException("Missing or unsupported option.");
 
@@ -59,6 +63,27 @@ internal static class Program
                 case "sign-bundle":
                     ReleaseSigning.SignBundleManifest(options["--private-key"], options["--release-id"], files, options["--output"]);
                     break;
+                case "sign-update":
+                {
+                    if (!long.TryParse(options["--sequence"], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var sequence) || sequence < 1)
+                        throw new ArgumentException("Sequence must be a positive integer.");
+                    long minimumSequence = 0;
+                    if (options.TryGetValue("--min-sequence", out var minSeqText)
+                        && (!long.TryParse(minSeqText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out minimumSequence) || minimumSequence < 0 || minimumSequence > sequence))
+                    {
+                        throw new ArgumentException("Minimum sequence must be between 0 and sequence.");
+                    }
+                    ReleaseSigning.SignUpdateManifest(
+                        options["--private-key"],
+                        options["--repository"],
+                        options["--release-id"],
+                        options["--version"],
+                        sequence,
+                        options["--asset"],
+                        options["--output"],
+                        minimumSequence);
+                    break;
+                }
             }
             Console.WriteLine("Release signing command completed.");
             return 0;

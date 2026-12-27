@@ -100,6 +100,26 @@ class CompanionNextPackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             builder.validate(args)
 
+    def test_update_bundle_options_require_positive_sequence_and_valid_repo(self):
+        host = Path(sys.executable).resolve()
+        args = builder.options([
+            "--dotnet", str(host), "--tool-dotnet", str(host), "--output", str(self.root / "upd"),
+            "--development", "--mingw-prefix", "fixture-",
+            "--emit-update-bundle", "--update-sequence", "2026122801", "--version", "2.5.1",
+        ])
+        builder.validate(args)
+        args.update_sequence = 0
+        with self.assertRaises(ValueError):
+            builder.validate(args)
+        args.update_sequence = 10
+        args.min_update_sequence = 11
+        with self.assertRaises(ValueError):
+            builder.validate(args)
+        args.min_update_sequence = 0
+        args.repository = "invalid repo"
+        with self.assertRaises(ValueError):
+            builder.validate(args)
+
     def test_opt_in_build_graph_does_not_relax_native_extraction(self):
         text = (ROOT / "Directory.Build.targets").read_text()
         self.assertIn("'$(JtsNextPackageBuild)' == 'true'", text)

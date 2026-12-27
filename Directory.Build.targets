@@ -1,12 +1,14 @@
 <Project>
   <!-- Opt-in packaging graph. Ordinary 2.0 and Next development builds keep their existing settings. -->
   <PropertyGroup Condition="'$(JtsNextPackageBuild)' == 'true'">
-    <VersionPrefix>2.5.0</VersionPrefix>
-    <Version>2.5.0</Version>
-    <PackageVersion>2.5.0</PackageVersion>
-    <AssemblyVersion>2.5.0.0</AssemblyVersion>
-    <FileVersion>2.5.0.0</FileVersion>
-    <InformationalVersion>2.5.0-preview</InformationalVersion>
+    <VersionPrefix Condition="'$(CompanionPackageVersionPrefix)' != ''">$(CompanionPackageVersionPrefix)</VersionPrefix>
+    <VersionPrefix Condition="'$(CompanionPackageVersionPrefix)' == ''">2.5.0</VersionPrefix>
+    <Version>$(VersionPrefix)</Version>
+    <PackageVersion>$(VersionPrefix)</PackageVersion>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).0</FileVersion>
+    <InformationalVersion Condition="'$(CompanionPackageInformationalVersion)' != ''">$(CompanionPackageInformationalVersion)</InformationalVersion>
+    <InformationalVersion Condition="'$(CompanionPackageInformationalVersion)' == ''">2.5.0-preview</InformationalVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- The restore CLI runtime option sets RuntimeIdentifiers; prevent SelfContained from also inferring the build host RID. -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

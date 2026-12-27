@@ -20,6 +20,12 @@
     <FileVersion>2.5.0.0</FileVersion>
     <InformationalVersion>2.5.0-preview</InformationalVersion>
   </PropertyGroup>
+  <ItemGroup Condition="'$(JtsNextPackageBuild)' != 'true'">
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="10.0.12" />
+    <FrameworkReference Update="Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="10.0.12" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../JTS.WindowsCompanion.UnattendedInstallation/JTS.WindowsCompanion.UnattendedInstallation.csproj" />
     <ProjectReference Include="../JTS.WindowsCompanion.Enrollment/JTS.WindowsCompanion.Enrollment.csproj" />

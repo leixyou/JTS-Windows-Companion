@@ -30,6 +30,11 @@ def options(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="New output directory (never overwritten)")
     parser.add_argument("--release-key", type=Path, help="External protected P-256 private key; never packaged")
     parser.add_argument("--release-id", default="2.5.0-preview.1")
+    parser.add_argument("--version", help="Semantic version embedded in binaries and update manifest (defaults to --release-id)")
+    parser.add_argument("--update-sequence", type=int, default=0, help="Strictly monotonic positive integer for signed self-updates")
+    parser.add_argument("--min-update-sequence", type=int, default=0, help="Minimum allowed current sequence for signed self-updates")
+    parser.add_argument("--repository", default="leixyou/JTS-Windows-Companion", help="Pinned GitHub owner/repo for signed update manifests")
+    parser.add_argument("--emit-update-bundle", action="store_true", help="Also emit signed GitHub Releases self-update ZIP and *-update.json manifest")
     parser.add_argument("--development", action="store_true", help="Disposable key, explicitly non-distributable output")
     parser.add_argument("--authorized-lab", action="store_true", help="Explicit owner-authorized test handoff; requires --development")
     parser.add_argument("--mingw-prefix", help="Cross compiler prefix (development only), e.g. x86_64-w64-mingw32-")
@@ -41,6 +46,14 @@ def validate(args):
         raise ValueError("Authorized lab handoff requires a disposable development key")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.release_id):
         raise ValueError("Invalid release ID")
+    if args.version and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.version):
+        raise ValueError("Invalid version")
+    if args.update_sequence < 0 or args.min_update_sequence < 0 or args.min_update_sequence > args.update_sequence:
+        raise ValueError("Invalid update sequence bounds")
+    if args.emit_update_bundle and args.update_sequence < 1:
+        raise ValueError("Emitting an update bundle requires --update-sequence >= 1")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.repository):
+        raise ValueError("Invalid repository slug")
     if args.development == bool(args.release_key):
         raise ValueError("Choose a development key OR an external release key")
     if not args.development and (os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64")):
@@ -95,6 +108,13 @@ def build(args):
             run.run([args.tool_dotnet, tool, "keygen", "--private-key", private])
         run.run([args.tool_dotnet, tool, "public-key", "--private-key", private, "--output", public])
         properties = ["-p:JtsNextPackageBuild=true", f"-p:CompanionReleasePublicKeyPath={public}"]
+        if args.update_sequence > 0:
+            properties.append(f"-p:CompanionReleaseSequence={args.update_sequence}")
+        if args.version:
+            numeric_match = re.match(r"^(\d+\.\d+\.\d+)", args.version)
+            if numeric_match:
+                properties.append(f"-p:CompanionPackageVersionPrefix={numeric_match.group(1)}")
+            properties.append(f"-p:CompanionPackageInformationalVersion={args.version}")
         artifacts = work / "managed-build"
         core_bytes = None
         core_path = None
@@ -178,7 +198,48 @@ def build(args):
             "Authenticode is absent. Do not disable SmartScreen or organization policy.\n"
             "Obtain the expected installer digest through an independently trusted distribution channel.\n"
             + ("Disposable test key; hand off only to the owner's explicitly authorized test computers. Not a public release.\n" if args.authorized_lab else "Disposable release key; never distribute or embed in the Mac app.\n" if args.development else "Designated release key; not evidence of release acceptance.\n"), encoding="utf-8")
-        (args.output / "SHA256SUMS").write_text(f"{digest(args.output / name)}  {name}\n", encoding="ascii")
+        checksum_lines = [f"{digest(args.output / name)}  {name}"]
+        update_evidence = None
+        if args.emit_update_bundle:
+            update_version = args.version or release_id
+            update_zip_name = f"JTS-Windows-Companion-{release_id}-update-win-x64.zip"
+            update_manifest_name = f"JTS-Windows-Companion-{release_id}-update.json"
+            update_zip_path = args.output / update_zip_name
+            update_manifest_path = args.output / update_manifest_name
+            runtime_files = [
+                p for p in payload_files(payload, with_manifest=True)
+                if p.name != "JTS.WindowsCompanion.UnattendedSetup.exe"
+            ]
+            with zipfile.ZipFile(update_zip_path, "x", compression=zipfile.ZIP_DEFLATED) as update_zip:
+                for item in runtime_files:
+                    update_zip.write(item, item.name)
+            run.run([
+                args.tool_dotnet, tool, "sign-update",
+                "--private-key", private,
+                "--repository", args.repository,
+                "--release-id", release_id,
+                "--version", update_version,
+                "--sequence", str(args.update_sequence),
+                "--min-sequence", str(args.min_update_sequence),
+                "--asset", update_zip_path,
+                "--output", update_manifest_path,
+            ])
+            checksum_lines.append(f"{digest(update_zip_path)}  {update_zip_name}")
+            checksum_lines.append(f"{digest(update_manifest_path)}  {update_manifest_name}")
+            update_evidence = {
+                "repository": args.repository,
+                "version": update_version,
+                "sequence": args.update_sequence,
+                "minimumCurrentSequence": args.min_update_sequence,
+                "updateArchive": update_zip_name,
+                "updateArchiveSha256": digest(update_zip_path),
+                "updateArchiveSize": update_zip_path.stat().st_size,
+                "updateManifest": update_manifest_name,
+                "updateManifestSha256": digest(update_manifest_path),
+            }
+            evidence["selfUpdate"] = update_evidence
+            (args.output / "packaging-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        (args.output / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="ascii")
         with zipfile.ZipFile(args.output / f"{Path(name).stem}.zip", "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for item in (name, "README.txt", "SHA256SUMS", "packaging-evidence.json"):
                 archive.write(args.output / item, item)

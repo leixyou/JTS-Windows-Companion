@@ -13,6 +13,8 @@ internal static class ControlWire
         ControlOperation.Status => "device.status", ControlOperation.Submit => "job.submit",
         ControlOperation.Get => "job.get", ControlOperation.Cancel => "job.cancel", ControlOperation.Output => "job.output",
         ControlOperation.AuthorizeDesktop => "desktop.authorize",
+        ControlOperation.UpdateCheck => "update.check",
+        ControlOperation.UpdateApply => "update.apply",
         _ => throw new ControlProtocolException("CONTROL_OPERATION_UNSUPPORTED"),
     };
     internal static ControlOperation Operation(string name) => name switch
@@ -20,6 +22,8 @@ internal static class ControlWire
         "device.status" => ControlOperation.Status, "job.submit" => ControlOperation.Submit,
         "job.get" => ControlOperation.Get, "job.cancel" => ControlOperation.Cancel, "job.output" => ControlOperation.Output,
         "desktop.authorize" => ControlOperation.AuthorizeDesktop,
+        "update.check" => ControlOperation.UpdateCheck,
+        "update.apply" => ControlOperation.UpdateApply,
         _ => throw new ControlProtocolException("CONTROL_OPERATION_UNSUPPORTED"),
     };
 

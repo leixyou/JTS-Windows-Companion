@@ -36,22 +36,23 @@ public sealed partial class CompanionRelayControlService : IAsyncDisposable
         IControlGrantProvider grants, IControlRelayPairings pairings, IJobExecutor executor, TimeProvider? clock = null,
         IReadOnlyDictionary<RelayLane, ICompanionRelayLaneHandler>? lanes = null, bool waitForRelayAdmission = false,
         DurableDesktopGrantStore? desktopGrants = null, IDesktopAuthorizationHandler? desktopAuthorization = null,
-        IDesktopBrokerClient? desktopBroker = null)
+        IDesktopBrokerClient? desktopBroker = null, ISelfUpdateHandler? selfUpdate = null)
         : this(new ControlRelayConnector(relay ?? throw new ArgumentNullException(nameof(relay)), lanes),
             store, grants, pairings, executor, clock ?? TimeProvider.System, RelayControlTiming.Default,
-            waitForRelayAdmission, desktopGrants, desktopAuthorization, desktopBroker) { }
+            waitForRelayAdmission, desktopGrants, desktopAuthorization, desktopBroker, selfUpdate) { }
 
     internal CompanionRelayControlService(IControlRelayConnector connector, DurableJobStore store,
         IControlGrantProvider grants, IControlRelayPairings pairings, IJobExecutor executor, TimeProvider clock, RelayControlTiming timing,
         bool waitForRelayAdmission = false, DurableDesktopGrantStore? desktopGrants = null,
-        IDesktopAuthorizationHandler? desktopAuthorization = null, IDesktopBrokerClient? desktopBroker = null)
+        IDesktopAuthorizationHandler? desktopAuthorization = null, IDesktopBrokerClient? desktopBroker = null,
+        ISelfUpdateHandler? selfUpdate = null)
     {
         ArgumentNullException.ThrowIfNull(pairings); ArgumentNullException.ThrowIfNull(grants);
         if (pairings.LocalDeviceId != connector.DeviceId) throw new ControlProtocolException("CONTROL_PAIRING_LOCAL_IDENTITY_MISMATCH");
         _connector = connector; _pairings = pairings; _clock = clock; _timing = timing;
         _desktopGrants = desktopGrants; _desktopBroker = desktopBroker;
         _waitForRelayAdmission = waitForRelayAdmission;
-        _host = new(store, new PairingBoundControlGrants(grants, pairings, clock), executor, clock, desktopAuthorization);
+        _host = new(store, new PairingBoundControlGrants(grants, pairings, clock), executor, clock, desktopAuthorization, selfUpdate);
     }
 
     public Task RunAsync(CancellationToken cancellationToken = default)
