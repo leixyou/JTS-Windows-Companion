@@ -526,6 +526,7 @@ public sealed class AuthorityDirectLanEndToEndTests
     {
         private int _revokeCount;
         public int RevokeDrainCount => Volatile.Read(ref _revokeCount);
+        public Func<DirectPairingPromptRequest, CancellationToken, Task<string>>? PairingPromptHandler { get; set; }
 
         public async Task ServeSessionAsync(Stream laneStream, DesktopBrokerSessionContext context, CancellationToken cancellationToken)
         {
@@ -545,6 +546,13 @@ public sealed class AuthorityDirectLanEndToEndTests
             Interlocked.Increment(ref _revokeCount);
             return ValueTask.CompletedTask;
         }
+
+        public Task<string> PromptDirectPairingApprovalAsync(
+            DirectPairingPromptRequest request,
+            CancellationToken cancellationToken = default)
+            => PairingPromptHandler is { } handler
+                ? handler(request, cancellationToken)
+                : Task.FromResult(DirectPairingPromptDecisions.Unavailable);
     }
 
     private sealed class EchoDirectJobExecutor : IJobExecutor
@@ -707,6 +715,209 @@ public sealed class AuthorityDirectLanEndToEndTests
 
             var afterDisposeFiles = Directory.GetFiles(authorityDir).Select(Path.GetFileName).ToArray();
             Assert.DoesNotContain(afterDisposeFiles, static n => n!.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) || n.EndsWith("-shm", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { tempRoot.Delete(recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ZeroPasteDiscoveryPairingBindsViaBackgroundDesktopPopupWithoutSetupWindowAndCancelsPopupOnSetupAction()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var tempRoot = Directory.CreateTempSubdirectory("jts-authority-zeropaste-");
+        try
+        {
+            var authorityDir = Path.Combine(tempRoot.FullName, "authority");
+            var sharedDir = Path.Combine(tempRoot.FullName, "shared");
+            Directory.CreateDirectory(authorityDir);
+            Directory.CreateDirectory(sharedDir);
+
+            using var companion = new DirectEndpointKeyFixture("DESKTOP-ST4DK9Q");
+            using var mac = new DirectEndpointKeyFixture("ZeroPaste-MacBook-Pro");
+            var protector = new DirectTestProtector();
+            InitializeProvisionedStores(authorityDir, companion.DeviceId, protector);
+
+            var port = ReserveLoopbackPort();
+            var configJson = $$"""
+                {
+                  "schemaVersion": 2,
+                  "enabled": true,
+                  "enrollmentId": "{{Guid.NewGuid():D}}",
+                  "deviceId": "{{companion.DeviceId}}",
+                  "authoritySid": "S-1-5-21-111111111-222222222-333333333-1001",
+                  "relayOrigin": "https://127.0.0.1:{{port}}/",
+                  "worker": {
+                    "accountName": ".\\JTS25W_testworker",
+                    "accountSid": "S-1-5-21-111111111-222222222-333333333-1002",
+                    "executablePath": "C:\\Program Files\\JTS Terminal\\Companion25\\JTS.WindowsCompanion.WorkerRunner.exe"
+                  },
+                  "desktopBrokerPipe": "JTSCompanionDesktopBroker25_ZeroPasteTest",
+                  "lanDirect": {
+                    "enabled": true,
+                    "bindAddress": "127.0.0.1",
+                    "port": {{port}},
+                    "allowPublicInterfaces": false,
+                    "admittedControllerSpkis": []
+                  }
+                }
+                """;
+            var config = AuthorityConfiguration.Parse(Encoding.UTF8.GetBytes(configJson));
+            var desktopBroker = new EchoDirectDesktopBroker();
+            WindowsEnrollmentManagementServer? managementServer = null;
+
+            var popupPromptReceived = new TaskCompletionSource<DirectPairingPromptRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var popupDecisionSource = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            desktopBroker.PairingPromptHandler = async (req, token) =>
+            {
+                popupPromptReceived.TrySetResult(req);
+                return await popupDecisionSource.Task.WaitAsync(token);
+            };
+
+            using var runtimeStop = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            var runtime = AuthorityRuntime.OpenHosted(
+                root: authorityDir,
+                sharedRoot: sharedDir,
+                config: config,
+                endpointIdentity: companion.Identity,
+                identityDescription: companion.Description,
+                protector: protector,
+                checkPath: _ => { },
+                createExecutor: () => new EchoDirectJobExecutor(),
+                desktopBrokerOverride: desktopBroker,
+                createDirectManagementLoop: (enrollment, onStatus, onEnroll, onRevoke, direct) =>
+                {
+                    managementServer = new WindowsEnrollmentManagementServer(
+                        config.AuthoritySid,
+                        enrollment,
+                        onStatus,
+                        onEnroll,
+                        onRevoke,
+                        direct);
+                    return null;
+                },
+                stop: runtimeStop.Token);
+
+            Assert.NotNull(runtime.DirectMdns);
+            var runTask = runtime.RunAsync(runtimeStop.Token);
+            try
+            {
+                // 1. Discovery-initiated pairing (no CreateDirectInvitationAsync, no SetupWindow!):
+                var discoveryInvId = Guid.NewGuid();
+                var pairingId = Guid.NewGuid();
+                var controlGrantId = Guid.NewGuid();
+                var fileGrantId = Guid.NewGuid();
+                var rdpGrantId = Guid.NewGuid();
+
+                var discoverySecret = DirectEnrollmentWire.DeriveDiscoverySecret(companion.DeviceId, discoveryInvId);
+                var syntheticDiscoveryTarget = DirectPairingInvitation.Create(
+                    name: "DESKTOP-ST4DK9Q",
+                    host: "127.0.0.1",
+                    companionDeviceId: companion.DeviceId,
+                    companionSpkiBase64: companion.SpkiBase64,
+                    port: (ushort)port,
+                    invitationId: discoveryInvId,
+                    secret: discoverySecret);
+
+                var expectedTranscript = DirectEnrollmentWire.BuildRequestTranscript(
+                    discoveryInvId,
+                    companion.DeviceId,
+                    mac.DeviceId,
+                    "MacBook Pro M4",
+                    pairingId,
+                    controlGrantId,
+                    fileGrantId,
+                    rdpGrantId,
+                    allowWindows10Tls12: false);
+                var expectedSas = DirectEnrollmentWire.ComputeSasCode(companion.SpkiBase64, mac.SpkiBase64, expectedTranscript);
+
+                var poll1 = await PollDirectEnrollmentAsync(
+                    syntheticDiscoveryTarget, mac, "MacBook Pro M4", pairingId, controlGrantId, fileGrantId, rdpGrantId, cts.Token);
+                Assert.Equal("pending", poll1.Status);
+
+                // Verify background desktop popup received the exact SAS code and controller identity!
+                var observedPrompt = await popupPromptReceived.Task.WaitAsync(cts.Token);
+                Assert.Equal(discoveryInvId, observedPrompt.InvitationId);
+                Assert.Equal("MacBook Pro M4", observedPrompt.ControllerName);
+                Assert.Equal(mac.DeviceId, observedPrompt.ControllerDeviceId);
+                Assert.Equal(expectedSas, observedPrompt.SasCode);
+
+                // Also verify SetupWindow status snapshot carries PendingSasCode
+                var pendingStatus = await managementServer!.DirectStatusAsync(cts.Token);
+                Assert.Equal(DirectManagementStatus.Pending, pendingStatus.State);
+                Assert.Equal(expectedSas, pendingStatus.PendingSasCode);
+
+                // Operator clicks Approve on background desktop popup -> AuthorityService binds automatically!
+                popupDecisionSource.TrySetResult(DirectPairingPromptDecisions.Approved);
+
+                DirectEnrollmentResponse? boundPoll = null;
+                for (var attempt = 0; attempt < 30; attempt++)
+                {
+                    var next = await PollDirectEnrollmentAsync(
+                        syntheticDiscoveryTarget, mac, "MacBook Pro M4", pairingId, controlGrantId, fileGrantId, rdpGrantId, cts.Token);
+                    if (next.Status == "bound")
+                    {
+                        boundPoll = next;
+                        break;
+                    }
+                    await Task.Delay(40, cts.Token);
+                }
+
+                Assert.NotNull(boundPoll);
+                Assert.Equal("bound", boundPoll!.Status);
+
+                await using (var controlConn = await OpenDirectLaneAsync(port, companion.DeviceId, mac, RelayLane.Control, cts.Token))
+                {
+                    using var statusDoc = await CallRpcAsync(controlConn.Tls, controlGrantId, "device.status", new { }, cts.Token);
+                    Assert.True(statusDoc.RootElement.GetProperty("ok").GetBoolean());
+                }
+
+                // 2. Revoke all, then start a second discovery request and verify SetupWindow Reject cancels the popup!
+                _ = await managementServer.RevokeAsync(invitationId: null, cts.Token);
+
+                var popup2Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var popup2Cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                desktopBroker.PairingPromptHandler = async (_, token) =>
+                {
+                    popup2Started.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, token);
+                        return DirectPairingPromptDecisions.Unavailable;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        popup2Cancelled.TrySetResult();
+                        throw;
+                    }
+                };
+
+                var inv2 = Guid.NewGuid();
+                var target2 = DirectPairingInvitation.Create(
+                    name: "DESKTOP-ST4DK9Q",
+                    host: "127.0.0.1",
+                    companionDeviceId: companion.DeviceId,
+                    companionSpkiBase64: companion.SpkiBase64,
+                    port: (ushort)port,
+                    invitationId: inv2,
+                    secret: DirectEnrollmentWire.DeriveDiscoverySecret(companion.DeviceId, inv2));
+
+                var poll2 = await PollDirectEnrollmentAsync(
+                    target2, mac, "MacBook Pro M4", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), cts.Token);
+                Assert.Equal("pending", poll2.Status);
+                await popup2Started.Task.WaitAsync(cts.Token);
+
+                _ = await managementServer.RejectDirectPairingAsync(inv2, cts.Token);
+                await popup2Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally
+            {
+                await runtimeStop.CancelAsync();
+                try { await runTask; }
+                catch (OperationCanceledException) { }
+                await runtime.DisposeAsync();
+            }
         }
         finally
         {

@@ -76,6 +76,26 @@ Windows generates a short-lived invitation code prefixed with `jtswin://pair/` f
 
 Mac also accepts `jtsmac://pair/...` in the same unified UI modal and routes it exclusively to the isolated Mac Companion desktop stack (never to Windows Companion or MCP).
 
+### 3.1 Bonjour / mDNS Zero-Paste Auto-Discovery (`_jts-direct._tcp.local.`)
+
+When LAN Direct Mode is active, Windows advertises `_jts-direct._tcp.local.` over RFC 6762 / RFC 6763 DNS-SD mDNS (`224.0.0.251:5353`, UDP) on every active private-LAN IPv4 interface (`ExclusiveAddressUse = false`, `SO_REUSEADDR = true`) so Mac `JTS-Terminal-2.0` can discover and pair without copying or pasting any invitation code:
+
+- **DNS Records** (TTL `120` seconds; cache-flush bit `0x8000` set on unique `SRV`, `TXT`, and `A` records; `TTL = 0` goodbye multicast emitted on clean service stop):
+  - `PTR`: `_services._dns-sd._udp.local.` → `_jts-direct._tcp.local.`
+  - `PTR`: `_jts-direct._tcp.local.` → `<instanceLabel>._jts-direct._tcp.local.` (`<instanceLabel>` is sanitized 1..63 UTF-8 byte display name with `.` and control characters replaced by `-`)
+  - `SRV`: `<instanceLabel>._jts-direct._tcp.local.` → priority `0`, weight `0`, port `<lanPort>` (default `49872`), target `<hostLabel>.local.` (`a-z0-9-`, fallback `jts-<first8HexDeviceId>.local.`)
+  - `A`: `<hostLabel>.local.` → 4-byte private LAN IPv4 address of the interface on which the announcement/response is sent
+  - `TXT`: `<instanceLabel>._jts-direct._tcp.local.` with **6 exact key-value entries**:
+    1. `v=1`
+    2. `id=<64-lowercase-hex companionDeviceId>`
+    3. `spki=<standard Base64 DER P-256 SPKI>` (`SHA256(spkiBytes).hexLower` MUST equal `id`)
+    4. `name=<1..63 UTF-8 trimmed display name>`
+    5. `port=<decimal uint16 port, e.g. 49872>`
+    6. `tls12=<"1" if allowWindows10TLS12 else "0">`
+- **Announcements & Query Handling**:
+  - Unsolicited multicast announcements on start at `0ms`, `+1000ms`, `+3000ms`, every `45s`, and on newly connected private-LAN interfaces (re-scanned every `30s`).
+  - Immediate replies to `PTR`, `SRV`, `TXT`, `A`, and `ANY` (`255`) queries (supporting DNS compression pointers in multi-question `mDNSResponder` packets; unicast reply when `QU` bit is set, multicast to `224.0.0.251:5353` otherwise).
+
 ## 4. Direct Enrollment Wire Exchange (Inside `jts-direct-enroll-v1` TLS)
 
 Each message is framed with a 4-byte big-endian `uint32` length prefix (`1..16384` bytes) followed by strict UTF-8 JSON.
@@ -152,6 +172,31 @@ jts-direct-enroll-ack-v1
 ```
 
 After verifying `companionSignatureBase64` against the pinned Windows SPKI, Mac saves the Windows device with `directHost`/`directPort` and immediately verifies the bound `control` lane over `jts-direct-v1`.
+
+### 4.3 Discovery-Initiated Enrollment (`jts-direct-discovery-v1`)
+
+When pairing a Windows Companion discovered via `_jts-direct._tcp.local.` (without a pre-minted `jtswin://pair/...` invitation), both endpoints use the exact same `JTSD` Kind `2` `DirectEnrollPreamble`, `ALPN = jts-direct-enroll-v1`, 12-key `DirectEnrollmentWire.Request`, 11-line `requestTranscript`, and 5-key `DirectEnrollmentWire.Response`:
+
+- Mac generates a fresh non-zero lowercase UUID `invitationId`.
+- Both endpoints derive the deterministic 32-byte discovery HMAC key:
+  ```text
+  discoveryKey = SHA256("jts-direct-discovery-v1\n<companionDeviceId>\n<lowercase-invitationId>")
+  ```
+- `proofHmacBase64` is `Base64(HMAC-SHA256(discoveryKey, requestTranscript))`.
+- Windows enforces **at most 1 active `pending` discovery session at a time** (120-second TTL from creation): any concurrent discovery request carrying a different `invitationId` while one is already `pending` and unexpired receives `status: "rejected"` to prevent popup flooding.
+
+### 4.4 Deterministic 6-Digit SAS Numeric Verification Code (`jts-direct-sas-v1`)
+
+For every pending direct pairing request (both mDNS discovery and manual `jtswin://pair/...` fallback), Mac and Windows deterministically compute an identical 6-digit Short Authentication String (SAS) formatted as `"DDD DDD"` (e.g. `"482 917"`):
+
+```text
+sasInput = UTF8("jts-direct-sas-v1\n" + companionSpkiBase64 + "\n" + controllerSpkiBase64 + "\n" + requestTranscript)
+digest   = SHA256(sasInput)
+codeInt  = ReadUInt32BigEndian(digest[0..4]) % 1_000_000
+sasCode  = sprintf("%03d %03d", codeInt / 1000, codeInt % 1000)
+```
+
+Because `sasInput` binds both endpoints' pinned P-256 SPKIs (`companionSpkiBase64` and `controllerSpkiBase64`) and the full 11-line `requestTranscript`, any active MITM substitution on the local network changes the 6-digit code displayed on Mac vs. the Windows Session-1 TopMost Desktop Approval Popup (`JTSCompanionDesktop25 --pairing-prompt`).
 
 ## 5. Reference Implementation Files in This Repository
 

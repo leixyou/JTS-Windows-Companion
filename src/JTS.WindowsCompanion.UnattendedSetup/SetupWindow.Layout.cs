@@ -80,6 +80,8 @@ internal sealed partial class SetupWindow
     private TextBlock _directExpiryPillText = null!;
 
     private StackPanel _lanCard2Content = null!;
+    private Border _lanAutoDiscoveryBannerBorder = null!;
+    private TextBlock _lanAutoDiscoveryBannerText = null!;
     private TextBlock _lanCard2SubtitleText = null!;
     private TextBox _directCodeBox = null!;
     private TextBlock _directCodeWatermarkText = null!;
@@ -93,6 +95,10 @@ internal sealed partial class SetupWindow
     private Border _approvalCardBorder = null!;
     private ContentControl _approvalBellIconHost = null!;
     private TextBlock _approvalHeaderText = null!;
+    private StackPanel _approvalSasRow = null!;
+    private TextBlock _approvalSasPrefixText = null!;
+    private Border _approvalSasPillBorder = null!;
+    private TextBlock _approvalSasValueText = null!;
     private TextBlock _approvalFingerprintPrefixText = null!;
     private Border _approvalFingerprintPillBorder = null!;
     private TextBlock _approvalFingerprintValueText = null!;
@@ -994,11 +1000,50 @@ internal sealed partial class SetupWindow
     {
         var stack = new StackPanel();
 
+        var discoveryGrid = new Grid();
+        discoveryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        discoveryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var discoveryDot = new Ellipse
+        {
+            Width = 7.5,
+            Height = 7.5,
+            Fill = BrushHex("#10B981"),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 5, 8, 0),
+        };
+        Grid.SetColumn(discoveryDot, 0);
+        discoveryGrid.Children.Add(discoveryDot);
+
+        _lanAutoDiscoveryBannerText = new TextBlock
+        {
+            FontSize = 12.1,
+            FontWeight = FontWeights.Medium,
+            Foreground = BrushHex("#065F46"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(_lanAutoDiscoveryBannerText, 1);
+        discoveryGrid.Children.Add(_lanAutoDiscoveryBannerText);
+
+        _lanAutoDiscoveryBannerBorder = new Border
+        {
+            Background = BrushHex("#ECFDF5"),
+            BorderBrush = BrushHex("#A7F3D0"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(11, 7, 11, 7),
+            Margin = new Thickness(0, 0, 0, 8),
+            Child = discoveryGrid,
+        };
+        AutomationProperties.SetName(_lanAutoDiscoveryBannerBorder, "LAN Auto-Discovery status");
+        stack.Children.Add(_lanAutoDiscoveryBannerBorder);
+
         _lanCard2SubtitleText = new TextBlock
         {
-            FontSize = 12.2,
+            FontSize = 12.0,
             Foreground = BrushHex("#64748B"),
-            Margin = new Thickness(0, 0, 0, 10),
+            Margin = new Thickness(0, 0, 0, 7),
             TextWrapping = TextWrapping.Wrap,
         };
         stack.Children.Add(_lanCard2SubtitleText);
@@ -1146,6 +1191,44 @@ internal sealed partial class SetupWindow
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         infoStack.Children.Add(_approvalHeaderText);
+
+        _approvalSasRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 3.5, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        _approvalSasPrefixText = new TextBlock
+        {
+            FontSize = 12.1,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushHex("#92400E"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _approvalSasRow.Children.Add(_approvalSasPrefixText);
+
+        _approvalSasValueText = new TextBlock
+        {
+            FontFamily = MonoFontFamily,
+            FontSize = 13.8,
+            FontWeight = FontWeights.Bold,
+            Foreground = BrushHex("#1D4ED8"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _approvalSasPillBorder = new Border
+        {
+            Background = BrushHex("#EFF6FF"),
+            BorderBrush = BrushHex("#93C5FD"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5.5),
+            Padding = new Thickness(8, 1.5, 8, 1.5),
+            Margin = new Thickness(4, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _approvalSasValueText,
+        };
+        _approvalSasRow.Children.Add(_approvalSasPillBorder);
+        infoStack.Children.Add(_approvalSasRow);
 
         var fpRow = new StackPanel
         {

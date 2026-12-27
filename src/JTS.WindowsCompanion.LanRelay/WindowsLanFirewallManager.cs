@@ -78,6 +78,10 @@ public sealed class LanFirewallAuthorization
 public interface ILanFirewallBackend
 {
     ValueTask ApplyInboundTcpRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default);
+
+    ValueTask ApplyInboundRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
+        => ApplyInboundTcpRuleAsync(rule, cancellationToken);
+
     ValueTask RemoveRuleAsync(string ruleName, CancellationToken cancellationToken = default);
     ValueTask<LanFirewallPortStatus> QueryRuleAsync(string ruleName, int expectedPort, string expectedProgramPath, CancellationToken cancellationToken = default);
 }
@@ -85,7 +89,9 @@ public interface ILanFirewallBackend
 public sealed class WindowsLanFirewallManager
 {
     public const string DefaultRuleName = "JTS Companion 2.5 LAN Direct (TCP-In)";
+    public const string DefaultMdnsRuleName = "JTS Companion 2.5 LAN Discovery (mDNS UDP-In)";
     public const int DefaultPort = DirectCompanionLimits.DefaultPort;
+    public const int MdnsPort = DirectMdnsPacketCodec.MdnsPort;
     public const string ExpectedExecutableName = "JTS.WindowsCompanion.AuthorityService.exe";
     public const string ShortExecutableName = "AuthorityService.exe";
 
@@ -93,23 +99,29 @@ public sealed class WindowsLanFirewallManager
     private readonly Func<bool> _isAdministrator;
     private readonly TimeProvider _clock;
     private readonly string _ruleName;
+    private readonly string _mdnsRuleName;
 
     public WindowsLanFirewallManager(
         ILanFirewallBackend? backend = null,
         Func<bool>? isAdministrator = null,
         TimeProvider? clock = null,
-        string ruleName = DefaultRuleName)
+        string ruleName = DefaultRuleName,
+        string mdnsRuleName = DefaultMdnsRuleName)
     {
         if (string.IsNullOrWhiteSpace(ruleName))
             throw new ArgumentException("A non-empty firewall rule name is required.", nameof(ruleName));
+        if (string.IsNullOrWhiteSpace(mdnsRuleName))
+            throw new ArgumentException("A non-empty mDNS firewall rule name is required.", nameof(mdnsRuleName));
 
         _backend = backend ?? new NetshLanFirewallBackend();
         _isAdministrator = isAdministrator ?? IsCurrentProcessElevatedWindowsAdmin;
         _clock = clock ?? TimeProvider.System;
         _ruleName = ruleName;
+        _mdnsRuleName = mdnsRuleName;
     }
 
     public string RuleName => _ruleName;
+    public string MdnsRuleName => _mdnsRuleName;
 
     public LanFirewallRuleSpec AuthorizeAndOpenPort(
         string authorityProgramPath,
@@ -127,7 +139,7 @@ public sealed class WindowsLanFirewallManager
         var normalizedProgram = ValidateAuthorityProgramPath(authorityProgramPath);
         VerifyConsentAndElevation(authorization, port, normalizedProgram);
 
-        var spec = new LanFirewallRuleSpec(
+        var tcpSpec = new LanFirewallRuleSpec(
             RuleName: _ruleName,
             Port: port,
             Protocol: "TCP",
@@ -135,8 +147,17 @@ public sealed class WindowsLanFirewallManager
             RemoteAddresses: "LocalSubnet",
             ProgramPath: normalizedProgram);
 
-        await _backend.ApplyInboundTcpRuleAsync(spec, cancellationToken).ConfigureAwait(false);
-        return spec;
+        var mdnsSpec = new LanFirewallRuleSpec(
+            RuleName: _mdnsRuleName,
+            Port: MdnsPort,
+            Protocol: "UDP",
+            Profile: "Private",
+            RemoteAddresses: "LocalSubnet",
+            ProgramPath: normalizedProgram);
+
+        await _backend.ApplyInboundRuleAsync(tcpSpec, cancellationToken).ConfigureAwait(false);
+        await _backend.ApplyInboundRuleAsync(mdnsSpec, cancellationToken).ConfigureAwait(false);
+        return tcpSpec;
     }
 
     public void CloseAndRemovePort()
@@ -148,6 +169,7 @@ public sealed class WindowsLanFirewallManager
             throw new LanRelayException("LAN_FIREWALL_ELEVATION_REQUIRED", 403);
 
         await _backend.RemoveRuleAsync(_ruleName, cancellationToken).ConfigureAwait(false);
+        await _backend.RemoveRuleAsync(_mdnsRuleName, cancellationToken).ConfigureAwait(false);
     }
 
     public LanFirewallPortStatus QueryPortStatus(string authorityProgramPath, int port = DefaultPort)
@@ -161,6 +183,17 @@ public sealed class WindowsLanFirewallManager
         ValidatePort(port);
         var normalizedProgram = ValidateAuthorityProgramPath(authorityProgramPath, requireExistingFile: false);
         return _backend.QueryRuleAsync(_ruleName, port, normalizedProgram, cancellationToken);
+    }
+
+    public LanFirewallPortStatus QueryMdnsPortStatus(string authorityProgramPath)
+        => QueryMdnsPortStatusAsync(authorityProgramPath, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+    public ValueTask<LanFirewallPortStatus> QueryMdnsPortStatusAsync(
+        string authorityProgramPath,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedProgram = ValidateAuthorityProgramPath(authorityProgramPath, requireExistingFile: false);
+        return _backend.QueryRuleAsync(_mdnsRuleName, MdnsPort, normalizedProgram, cancellationToken);
     }
 
     private void VerifyConsentAndElevation(LanFirewallAuthorization? authorization, int port, string normalizedProgram)
@@ -241,11 +274,20 @@ public sealed class WindowsLanFirewallManager
 public sealed class NetshLanFirewallBackend : ILanFirewallBackend
 {
     private const int NetFwIpProtocolTcp = 6;
+    private const int NetFwIpProtocolUdp = 17;
     private const int NetFwRuleDirIn = 1;
     private const int NetFwActionAllow = 1;
     private const int NetFwProfile2Private = 2;
 
-    public async ValueTask ApplyInboundTcpRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
+    public ValueTask ApplyInboundTcpRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        if (!string.Equals(rule.Protocol, "TCP", StringComparison.OrdinalIgnoreCase))
+            throw new LanRelayException("LAN_FIREWALL_SPEC_UNSAFE", 403);
+        return ApplyInboundRuleAsync(rule, cancellationToken);
+    }
+
+    public async ValueTask ApplyInboundRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(rule);
         if (!OperatingSystem.IsWindows())
@@ -253,8 +295,15 @@ public sealed class NetshLanFirewallBackend : ILanFirewallBackend
 
         WindowsLanFirewallManager.ValidatePort(rule.Port);
         var programPath = WindowsLanFirewallManager.ValidateAuthorityProgramPath(rule.ProgramPath);
-        if (!string.Equals(rule.Protocol, "TCP", StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(rule.Profile, "Private", StringComparison.OrdinalIgnoreCase)
+        string normalizedProtocol;
+        if (string.Equals(rule.Protocol, "TCP", StringComparison.OrdinalIgnoreCase))
+            normalizedProtocol = "TCP";
+        else if (string.Equals(rule.Protocol, "UDP", StringComparison.OrdinalIgnoreCase))
+            normalizedProtocol = "UDP";
+        else
+            throw new LanRelayException("LAN_FIREWALL_SPEC_UNSAFE", 403);
+
+        if (!string.Equals(rule.Profile, "Private", StringComparison.OrdinalIgnoreCase)
             || !string.Equals(rule.RemoteAddresses, "LocalSubnet", StringComparison.OrdinalIgnoreCase))
         {
             throw new LanRelayException("LAN_FIREWALL_SPEC_UNSAFE", 403);
@@ -271,7 +320,7 @@ public sealed class NetshLanFirewallBackend : ILanFirewallBackend
                 $"name={rule.RuleName}",
                 "dir=in",
                 "action=allow",
-                "protocol=TCP",
+                $"protocol={normalizedProtocol}",
                 $"localport={rule.Port.ToString(CultureInfo.InvariantCulture)}",
                 "profile=private",
                 "remoteip=localsubnet",
@@ -400,10 +449,15 @@ public sealed class NetshLanFirewallBackend : ILanFirewallBackend
             var programMatches = !string.IsNullOrEmpty(expectedProgramPath)
                 && string.Equals(appName, expectedProgramPath, StringComparison.OrdinalIgnoreCase);
 
+            var expectedFwProtocol = expectedPort == WindowsLanFirewallManager.MdnsPort
+                && ruleName.Contains("UDP", StringComparison.OrdinalIgnoreCase)
+                ? NetFwIpProtocolUdp
+                : NetFwIpProtocolTcp;
+
             var isCompliant = enabled
                 && direction == NetFwRuleDirIn
                 && action == NetFwActionAllow
-                && protocol == NetFwIpProtocolTcp
+                && protocol == expectedFwProtocol
                 && profiles == NetFwProfile2Private
                 && parsedPort == expectedPort
                 && isLocalSubnet

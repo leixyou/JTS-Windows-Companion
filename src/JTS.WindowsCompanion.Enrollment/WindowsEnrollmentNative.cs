@@ -12,14 +12,14 @@ namespace JTS.WindowsCompanion.Enrollment;
 internal static class WindowsEnrollmentNative
 {
     internal const uint ClientAccess = 0x0012019B; // Deliberately excludes FILE_CREATE_PIPE_INSTANCE and ownership rights.
-    internal static NamedPipeServerStream CreateServer(string authoritySid)
+    internal static NamedPipeServerStream CreateServer(string authoritySid, string pipeName = EnrollmentManagementWire.PipeName)
     {
         if (new SecurityIdentifier(authoritySid).Value != authoritySid) throw Denied();
         Require(ConvertSecurity($"D:P(A;;GA;;;{authoritySid})(A;;0x0012019B;;;BA)", 1, out var descriptor, out _));
         try
         {
             var attrs = new Attributes { Length = Marshal.SizeOf<Attributes>(), Descriptor = descriptor };
-            var handle = CreateNamedPipe(@"\\.\pipe\" + EnrollmentManagementWire.PipeName, 3 | 0x40000000 | 0x00080000,
+            var handle = CreateNamedPipe(@"\\.\pipe\" + pipeName, 3 | 0x40000000 | 0x00080000,
                 8, 1, 8192, 8192, 0, ref attrs); // first instance, asynchronous, remote pipe clients rejected.
             if (handle.IsInvalid) { handle.Dispose(); throw Denied(); }
             return new NamedPipeServerStream(PipeDirection.InOut, true, false, handle);
@@ -70,13 +70,15 @@ internal static class WindowsEnrollmentNative
             Marshal.FreeHGlobal(buffer);
         }
     }
-    internal static async Task<NamedPipeClientStream> ConnectAsync(CancellationToken token)
+    internal static async Task<NamedPipeClientStream> ConnectAsync(
+        CancellationToken token,
+        string pipeName = EnrollmentManagementWire.PipeName)
     {
         // Identification SQOS prevents the local server from using the caller's elevated credentials.
         for (var n = 0; n < 40; n++)
         {
             token.ThrowIfCancellationRequested();
-            var handle = OpenPipe(@"\\.\pipe\" + EnrollmentManagementWire.PipeName, ClientAccess, 0, IntPtr.Zero, 3,
+            var handle = OpenPipe(@"\\.\pipe\" + pipeName, ClientAccess, 0, IntPtr.Zero, 3,
                 0x40000000 | 0x00110000, IntPtr.Zero);
             if (!handle.IsInvalid)
             {

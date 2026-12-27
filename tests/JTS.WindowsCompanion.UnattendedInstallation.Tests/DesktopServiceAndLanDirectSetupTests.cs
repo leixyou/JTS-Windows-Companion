@@ -359,7 +359,8 @@ public sealed class DesktopServiceAndLanDirectSetupTests
 
             var prompt = LanDirectInput.BuildFirewallAuthorizationPrompt(49872, authorityExe);
             Assert.Contains(WindowsLanFirewallManager.DefaultRuleName, prompt);
-            Assert.Contains("TCP 49872", prompt);
+            Assert.Contains(WindowsLanFirewallManager.DefaultMdnsRuleName, prompt);
+            Assert.Contains("TCP 49872 + mDNS UDP 5353", prompt);
             Assert.Contains("Private only", prompt);
             Assert.Contains("LocalSubnet only", prompt);
             Assert.Contains(authorityExe, prompt);
@@ -391,13 +392,20 @@ public sealed class DesktopServiceAndLanDirectSetupTests
                 isAdministrator: () => true,
                 clock: clock);
 
-            Assert.Single(backend.AppliedRules);
+            Assert.Equal(2, backend.AppliedRules.Count);
             Assert.Equal(WindowsLanFirewallManager.DefaultRuleName, applied.RuleName);
             Assert.Equal(49872, applied.Port);
             Assert.Equal("TCP", applied.Protocol);
             Assert.Equal("Private", applied.Profile);
             Assert.Equal("LocalSubnet", applied.RemoteAddresses);
             Assert.Equal(authorityExe, applied.ProgramPath);
+
+            var mdnsRule = Assert.Single(backend.AppliedRules, static r => r.Protocol == "UDP");
+            Assert.Equal(WindowsLanFirewallManager.DefaultMdnsRuleName, mdnsRule.RuleName);
+            Assert.Equal(5353, mdnsRule.Port);
+            Assert.Equal("Private", mdnsRule.Profile);
+            Assert.Equal("LocalSubnet", mdnsRule.RemoteAddresses);
+            Assert.Equal(authorityExe, mdnsRule.ProgramPath);
         }
         finally
         {

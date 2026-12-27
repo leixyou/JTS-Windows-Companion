@@ -19,11 +19,23 @@ public sealed record DesktopBrokerRevokeAndDrainRequest(
     string OwnerDeviceId,
     Guid? PairingId);
 
+public sealed record DesktopBrokerPromptDirectPairingRequest(
+    Guid InvitationId,
+    string ControllerName,
+    string ControllerDeviceId,
+    string SasCode,
+    long ExpiresAtUnixSeconds);
+
 public sealed record DesktopBrokerHandshakeRequest(
     int Version,
     string Command,
     DesktopBrokerOpenSessionRequest? OpenSession,
-    DesktopBrokerRevokeAndDrainRequest? RevokeAndDrain);
+    DesktopBrokerRevokeAndDrainRequest? RevokeAndDrain,
+    DesktopBrokerPromptDirectPairingRequest? PromptDirectPairing = null);
+
+public sealed record DesktopBrokerPromptDecisionResponse(
+    int Version,
+    string Decision);
 
 public sealed record DesktopBrokerHandshakeResponse(
     int Version,
@@ -55,6 +67,12 @@ public static class DesktopBrokerWire
     public const int MaximumHandshakeFrameBytes = 16 * 1024; // 16 KiB
     public const string OpenSessionCommand = "openSession";
     public const string RevokeAndDrainCommand = "revokeAndDrain";
+    public const string PromptDirectPairingCommand = "promptDirectPairing";
+
+    public const string DecisionApproved = "approved";
+    public const string DecisionRejected = "rejected";
+    public const string DecisionExpired = "expired";
+    public const string DecisionUnavailable = "unavailable";
 
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
@@ -69,6 +87,11 @@ public static class DesktopBrokerWire
         "controlGrantId",
         "desktopGrantId",
         "targetBinding",
+        "invitationId",
+        "controllerName",
+        "controllerDeviceId",
+        "sasCode",
+        "expiresAtUnixSeconds",
     };
 
     private static readonly HashSet<string> AllowedResponseProperties = new(StringComparer.Ordinal)
@@ -76,6 +99,12 @@ public static class DesktopBrokerWire
         "version",
         "ok",
         "errorCode",
+    };
+
+    private static readonly HashSet<string> AllowedDecisionProperties = new(StringComparer.Ordinal)
+    {
+        "version",
+        "decision",
     };
 
     public static async ValueTask<byte[]> ReadBoundedFrameAsync(Stream stream, CancellationToken cancellationToken)
@@ -146,12 +175,18 @@ public static class DesktopBrokerWire
         }
 
         var command = ReadRequiredString(root, "command", maxLength: 32);
-        var ownerDeviceId = ReadRequiredLowercaseHex64(root, "ownerDeviceId");
 
         switch (command)
         {
             case OpenSessionCommand:
             {
+                EnsureNullOrAbsent(root, "invitationId");
+                EnsureNullOrAbsent(root, "controllerName");
+                EnsureNullOrAbsent(root, "controllerDeviceId");
+                EnsureNullOrAbsent(root, "sasCode");
+                EnsureNullOrAbsent(root, "expiresAtUnixSeconds");
+
+                var ownerDeviceId = ReadRequiredLowercaseHex64(root, "ownerDeviceId");
                 var pairingId = ReadRequiredNonZeroLowercaseUuid(root, "pairingId");
                 var controlGrantId = ReadRequiredNonZeroLowercaseUuid(root, "controlGrantId");
                 var desktopGrantId = ReadRequiredNonZeroLowercaseUuid(root, "desktopGrantId");
@@ -165,20 +200,55 @@ public static class DesktopBrokerWire
                         controlGrantId,
                         desktopGrantId,
                         targetBinding),
-                    RevokeAndDrain: null);
+                    RevokeAndDrain: null,
+                    PromptDirectPairing: null);
             }
 
             case RevokeAndDrainCommand:
             {
-                var pairingId = ReadOptionalNonZeroLowercaseUuid(root, "pairingId");
                 EnsureNullOrAbsent(root, "controlGrantId");
                 EnsureNullOrAbsent(root, "desktopGrantId");
                 EnsureNullOrAbsent(root, "targetBinding");
+                EnsureNullOrAbsent(root, "invitationId");
+                EnsureNullOrAbsent(root, "controllerName");
+                EnsureNullOrAbsent(root, "controllerDeviceId");
+                EnsureNullOrAbsent(root, "sasCode");
+                EnsureNullOrAbsent(root, "expiresAtUnixSeconds");
+
+                var ownerDeviceId = ReadRequiredLowercaseHex64(root, "ownerDeviceId");
+                var pairingId = ReadOptionalNonZeroLowercaseUuid(root, "pairingId");
                 return new DesktopBrokerHandshakeRequest(
                     Version: CurrentVersion,
                     Command: RevokeAndDrainCommand,
                     OpenSession: null,
-                    RevokeAndDrain: new DesktopBrokerRevokeAndDrainRequest(ownerDeviceId, pairingId));
+                    RevokeAndDrain: new DesktopBrokerRevokeAndDrainRequest(ownerDeviceId, pairingId),
+                    PromptDirectPairing: null);
+            }
+
+            case PromptDirectPairingCommand:
+            {
+                EnsureNullOrAbsent(root, "ownerDeviceId");
+                EnsureNullOrAbsent(root, "pairingId");
+                EnsureNullOrAbsent(root, "controlGrantId");
+                EnsureNullOrAbsent(root, "desktopGrantId");
+                EnsureNullOrAbsent(root, "targetBinding");
+
+                var invitationId = ReadRequiredNonZeroLowercaseUuid(root, "invitationId");
+                var controllerName = ReadRequiredTrimmedDisplayName(root, "controllerName", maxUtf8Bytes: 128);
+                var controllerDeviceId = ReadRequiredLowercaseHex64(root, "controllerDeviceId");
+                var sasCode = ReadRequiredSasCode(root, "sasCode");
+                var expiresAt = ReadExactPositiveInt64(root, "expiresAtUnixSeconds");
+                return new DesktopBrokerHandshakeRequest(
+                    Version: CurrentVersion,
+                    Command: PromptDirectPairingCommand,
+                    OpenSession: null,
+                    RevokeAndDrain: null,
+                    PromptDirectPairing: new DesktopBrokerPromptDirectPairingRequest(
+                        invitationId,
+                        controllerName,
+                        controllerDeviceId,
+                        sasCode,
+                        expiresAt));
             }
 
             default:
@@ -299,6 +369,112 @@ public static class DesktopBrokerWire
 
         return buffer.WrittenSpan.ToArray();
     }
+
+    public static byte[] EncodePromptDirectPairingRequest(DesktopBrokerPromptDirectPairingRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.InvitationId == Guid.Empty
+            || string.IsNullOrWhiteSpace(request.ControllerName)
+            || !string.Equals(request.ControllerName.Trim(), request.ControllerName, StringComparison.Ordinal)
+            || request.ControllerName.Any(char.IsControl)
+            || StrictUtf8.GetByteCount(request.ControllerName) > 128
+            || !IsLowercaseHex64(request.ControllerDeviceId)
+            || !IsValidSasCode(request.SasCode)
+            || request.ExpiresAtUnixSeconds <= 0)
+        {
+            throw Invalid("Invalid promptDirectPairing fields.");
+        }
+
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            Indented = false,
+        }))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", CurrentVersion);
+            writer.WriteString("command", PromptDirectPairingCommand);
+            writer.WriteString("invitationId", request.InvitationId.ToString("D"));
+            writer.WriteString("controllerName", request.ControllerName);
+            writer.WriteString("controllerDeviceId", request.ControllerDeviceId);
+            writer.WriteString("sasCode", request.SasCode);
+            writer.WriteNumber("expiresAtUnixSeconds", request.ExpiresAtUnixSeconds);
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    public static byte[] EncodePromptDecisionResponse(string decision)
+    {
+        if (!IsValidPromptDecision(decision))
+            throw Invalid("Unsupported prompt decision value.");
+
+        var buffer = new ArrayBufferWriter<byte>(64);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            Indented = false,
+        }))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", CurrentVersion);
+            writer.WriteString("decision", decision);
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    public static DesktopBrokerPromptDecisionResponse ParsePromptDecisionResponse(ReadOnlySpan<byte> utf8Json)
+    {
+        ValidateStrictHandshakeJson(utf8Json, AllowedDecisionProperties, requireAllAllowedProperties: true);
+
+        using var doc = JsonDocument.Parse(
+            utf8Json.ToArray(),
+            new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 4,
+            });
+
+        var root = doc.RootElement;
+        var version = ReadExactInt32(root, "version");
+        if (version != CurrentVersion)
+            throw Invalid("Unsupported prompt decision version.");
+
+        var decision = ReadRequiredString(root, "decision", maxLength: 32);
+        if (!IsValidPromptDecision(decision))
+            throw Invalid("Invalid prompt decision value.");
+
+        return new DesktopBrokerPromptDecisionResponse(version, decision);
+    }
+
+    public static async ValueTask WritePromptDecisionResponseAsync(
+        Stream stream,
+        string decision,
+        CancellationToken cancellationToken)
+    {
+        var json = EncodePromptDecisionResponse(decision);
+        await WriteRawFrameAsync(stream, json, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static bool IsValidPromptDecision(string? value)
+        => value is DecisionApproved or DecisionRejected or DecisionExpired or DecisionUnavailable;
+
+    public static bool IsValidSasCode(string? value)
+        => value is { Length: 7 }
+            && char.IsAsciiDigit(value[0])
+            && char.IsAsciiDigit(value[1])
+            && char.IsAsciiDigit(value[2])
+            && value[3] == ' '
+            && char.IsAsciiDigit(value[4])
+            && char.IsAsciiDigit(value[5])
+            && char.IsAsciiDigit(value[6]);
 
     public static DesktopBrokerHandshakeResponse ParseResponse(ReadOnlySpan<byte> utf8Json)
     {
@@ -576,8 +752,47 @@ public static class DesktopBrokerWire
     {
         if (root.TryGetProperty(key, out var prop) && prop.ValueKind != JsonValueKind.Null)
         {
-            throw Invalid($"Handshake property '{key}' is not permitted for revokeAndDrain.");
+            throw Invalid($"Handshake property '{key}' is not permitted for this command.");
         }
+    }
+
+    private static long ReadExactPositiveInt64(JsonElement root, string key)
+    {
+        if (!root.TryGetProperty(key, out var prop) || prop.ValueKind != JsonValueKind.Number)
+            throw Invalid($"Handshake property '{key}' must be an integer.");
+
+        var raw = prop.GetRawText();
+        foreach (var ch in raw)
+        {
+            if (ch is '.' or 'e' or 'E')
+                throw Invalid($"Handshake property '{key}' must be an exact integer.");
+        }
+
+        if (!prop.TryGetInt64(out var val) || val <= 0)
+            throw Invalid($"Handshake property '{key}' must be a positive Int64.");
+
+        return val;
+    }
+
+    private static string ReadRequiredTrimmedDisplayName(JsonElement root, string key, int maxUtf8Bytes)
+    {
+        var value = ReadRequiredString(root, key, maxLength: maxUtf8Bytes);
+        if (!string.Equals(value.Trim(), value, StringComparison.Ordinal)
+            || StrictUtf8.GetByteCount(value) > maxUtf8Bytes)
+        {
+            throw Invalid($"Handshake property '{key}' must be trimmed and <= {maxUtf8Bytes} UTF-8 bytes.");
+        }
+
+        return value;
+    }
+
+    private static string ReadRequiredSasCode(JsonElement root, string key)
+    {
+        var value = ReadRequiredString(root, key, maxLength: 7);
+        if (!IsValidSasCode(value))
+            throw Invalid($"Handshake property '{key}' must match 6-digit SAS format 'DDD DDD'.");
+
+        return value;
     }
 
     private static DesktopProtocolException Invalid(string message) =>

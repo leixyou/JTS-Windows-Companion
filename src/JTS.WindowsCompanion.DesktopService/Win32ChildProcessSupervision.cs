@@ -39,6 +39,12 @@ public interface IDesktopChildProcessLauncher
         int sessionId,
         string sharedRootPath,
         CancellationToken cancellationToken);
+
+    Task<string> RunPairingPromptAsync(
+        int sessionId,
+        DesktopBrokerPromptDirectPairingRequest request,
+        CancellationToken cancellationToken)
+        => Task.FromResult(DesktopBrokerWire.DecisionUnavailable);
 }
 
 public interface IWtsUserTokenProvider
@@ -334,6 +340,10 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
     private const uint CreateSuspended = 0x00000004u;
     private const uint CreateUnicodeEnvironment = 0x00000400u;
     private const uint CreateNoWindow = 0x08000000u;
+    private const uint ExtendedStartupInfoPresent = 0x00080000u;
+    private const uint StartfUseStdHandles = 0x00000100u;
+    private const uint HandleFlagInherit = 0x00000001u;
+    private const nuint ProcThreadAttributeHandleList = 0x00020002u;
     private const uint WaitTimeoutResult = 258u;
 
     private static readonly TimeSpan ChildAttachTimeout = TimeSpan.FromSeconds(15);
@@ -501,6 +511,264 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
 
                 return UserAgentLaunchAttempt.Launched(connection, userSid);
             }
+        }
+    }
+
+    public async Task<string> RunPairingPromptAsync(
+        int sessionId,
+        DesktopBrokerPromptDirectPairingRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (sessionId < 1)
+        {
+            return DesktopBrokerWire.DecisionUnavailable;
+        }
+
+        EnsureExecutableLockHeld();
+
+        // CRITICAL SECURITY INVARIANT: Query the interactive user's real logon token via WTSQueryUserToken.
+        // If no interactive user is logged in, return "unavailable" and NEVER run UI as LocalSystem (S-1-5-18)!
+        if (!_wtsTokenProvider.TryQueryUserToken(sessionId, out var rawUserToken, out var win32Error))
+        {
+            rawUserToken.Dispose();
+            if (win32Error is ErrorNoToken or ErrorInvalidParameter or ErrorFileNotFound or ErrorNotLoggedOn or ErrorCtxWinstationNotFound)
+            {
+                return DesktopBrokerWire.DecisionUnavailable;
+            }
+
+            return DesktopBrokerWire.DecisionUnavailable;
+        }
+
+        using (rawUserToken)
+        {
+            Win32TokenHelpers.RequireLocalSystemServiceIdentity();
+
+            if (!DuplicateTokenEx(
+                rawUserToken,
+                MaximumAllowed,
+                IntPtr.Zero,
+                SecurityImpersonationLevel,
+                TokenPrimaryType,
+                out var primaryUserToken))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "DuplicateTokenEx(PairingPromptUserToken) failed.");
+            }
+
+            using (primaryUserToken)
+            {
+                var userSid = Win32TokenHelpers.QueryTokenUserSid(primaryUserToken);
+                var tokenSessionId = Win32TokenHelpers.QueryTokenSessionId(primaryUserToken);
+
+                // Defense-in-depth BEFORE CreateProcessAsUserW: refuse LocalSystem/Service or mismatched session tokens!
+                if (string.Equals(userSid, DesktopNamedPipeSecurity.LocalSystemSid, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("DESKTOP_PAIRING_PROMPT_SYSTEM_FORBIDDEN");
+                }
+
+                _ = InteractiveUserOperationsHost.ValidateInteractiveIdentity(new InteractiveUserIdentity(userSid, tokenSessionId));
+                if (tokenSessionId != sessionId)
+                {
+                    return DesktopBrokerWire.DecisionUnavailable;
+                }
+
+                var stdinPayloadBytes = PairingPromptRunner.SerializePromptInput(request);
+                var commandLine = $"\"{_executablePath}\" --pairing-prompt --session {sessionId}";
+
+                return await SpawnPairingPromptWithStdPipesAsync(
+                    primaryUserToken,
+                    commandLine,
+                    stdinPayloadBytes,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<string> SpawnPairingPromptWithStdPipesAsync(
+        SafeAccessTokenHandle primaryUserToken,
+        string commandLine,
+        byte[] stdinPayloadBytes,
+        CancellationToken cancellationToken)
+    {
+        using var job = WindowsKillOnCloseJobObject.Create();
+        SafeFileHandle? childStdinRead = null;
+        SafeFileHandle? parentStdinWrite = null;
+        SafeFileHandle? parentStdoutRead = null;
+        SafeFileHandle? childStdoutWrite = null;
+        SafeProcessHandle? processHandle = null;
+        var environmentBlock = IntPtr.Zero;
+        var attributeList = IntPtr.Zero;
+        var attributeListInitialized = false;
+        var handleListBuffer = IntPtr.Zero;
+
+        try
+        {
+            var inheritableSa = new PipeSecurityAttributes
+            {
+                Length = Marshal.SizeOf<PipeSecurityAttributes>(),
+                SecurityDescriptor = IntPtr.Zero,
+                InheritHandle = 1,
+            };
+
+            if (!CreatePipe(out childStdinRead, out parentStdinWrite, ref inheritableSa, 8192u))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe(stdin) failed.");
+            if (!SetHandleInformation(parentStdinWrite, HandleFlagInherit, 0u))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetHandleInformation(parentStdinWrite) failed.");
+
+            if (!CreatePipe(out parentStdoutRead, out childStdoutWrite, ref inheritableSa, 8192u))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe(stdout) failed.");
+            if (!SetHandleInformation(parentStdoutRead, HandleFlagInherit, 0u))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetHandleInformation(parentStdoutRead) failed.");
+
+            nuint attrSize = 0;
+            _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1u, 0u, ref attrSize);
+            if (attrSize is 0 or > 65536)
+                throw new InvalidOperationException("InitializeProcThreadAttributeList returned invalid size.");
+
+            attributeList = Marshal.AllocHGlobal(checked((int)attrSize));
+            if (!InitializeProcThreadAttributeList(attributeList, 1u, 0u, ref attrSize))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "InitializeProcThreadAttributeList failed.");
+            attributeListInitialized = true;
+
+            var inheritedHandles = new[]
+            {
+                childStdinRead.DangerousGetHandle(),
+                childStdoutWrite.DangerousGetHandle(),
+            };
+            handleListBuffer = Marshal.AllocHGlobal(IntPtr.Size * inheritedHandles.Length);
+            Marshal.Copy(inheritedHandles, 0, handleListBuffer, inheritedHandles.Length);
+
+            if (!UpdateProcThreadAttribute(
+                attributeList,
+                0u,
+                ProcThreadAttributeHandleList,
+                handleListBuffer,
+                (nuint)(IntPtr.Size * inheritedHandles.Length),
+                IntPtr.Zero,
+                IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute(HANDLE_LIST) failed.");
+            }
+
+            if (!CreateEnvironmentBlock(out environmentBlock, primaryUserToken, bInherit: false))
+                environmentBlock = IntPtr.Zero;
+
+            EnsureExecutableLockHeld();
+
+            var startupInfoEx = new StartupInfoExW
+            {
+                StartupInfo = new StartupInfoW
+                {
+                    Cb = Marshal.SizeOf<StartupInfoExW>(),
+                    Desktop = @"winsta0\Default",
+                    Flags = StartfUseStdHandles,
+                    StdInput = childStdinRead.DangerousGetHandle(),
+                    StdOutput = childStdoutWrite.DangerousGetHandle(),
+                    StdError = IntPtr.Zero,
+                },
+                AttributeList = attributeList,
+            };
+
+            var creationFlags = CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent;
+            var cmdBuffer = new System.Text.StringBuilder(commandLine);
+
+            if (!CreateProcessAsUserExW(
+                primaryUserToken,
+                _executablePath,
+                cmdBuffer,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                bInheritHandles: true,
+                creationFlags,
+                environmentBlock,
+                Path.GetDirectoryName(_executablePath),
+                ref startupInfoEx,
+                out var procInfo))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessAsUserW(--pairing-prompt) failed.");
+            }
+
+            processHandle = new SafeProcessHandle(procInfo.ProcessHandle, ownsHandle: true);
+            using var threadHandle = new SafeFileHandle(procInfo.ThreadHandle, ownsHandle: true);
+
+            EnsureExecutableLockHeld();
+            job.AssignProcess(processHandle);
+
+            // Close child-side pipe ends in parent immediately so EOF is observed cleanly by both sides.
+            childStdinRead.Dispose();
+            childStdinRead = null;
+            childStdoutWrite.Dispose();
+            childStdoutWrite = null;
+
+            if (ResumeThread(threadHandle) == uint.MaxValue)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread(--pairing-prompt) failed.");
+
+            using var killChildOnCancel = cancellationToken.Register(() =>
+            {
+                // Disposing the KILL_ON_JOB_CLOSE Job Object immediately closes the popup window & child process!
+                try { job.Dispose(); } catch { }
+            });
+
+            await using (var stdinStream = new FileStream(parentStdinWrite, FileAccess.Write, bufferSize: 4096, isAsync: false))
+            {
+                parentStdinWrite = null;
+                await stdinStream.WriteAsync(stdinPayloadBytes, cancellationToken).ConfigureAwait(false);
+                await stdinStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await using var stdoutStream = new FileStream(parentStdoutRead, FileAccess.Read, bufferSize: 4096, isAsync: false);
+            parentStdoutRead = null;
+
+            var outputBuffer = new byte[4096];
+            var totalRead = 0;
+            while (totalRead < outputBuffer.Length)
+            {
+                var read = await stdoutStream.ReadAsync(outputBuffer.AsMemory(totalRead), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                totalRead += read;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (totalRead == 0)
+                return DesktopBrokerWire.DecisionUnavailable;
+
+            var trimmedSpan = System.Text.Encoding.UTF8.GetString(outputBuffer, 0, totalRead).Trim();
+            if (trimmedSpan.Length == 0)
+                return DesktopBrokerWire.DecisionUnavailable;
+
+            var parsed = DesktopBrokerWire.ParsePromptDecisionResponse(System.Text.Encoding.UTF8.GetBytes(trimmedSpan));
+            return parsed.Decision;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            return DesktopBrokerWire.DecisionUnavailable;
+        }
+        finally
+        {
+            childStdinRead?.Dispose();
+            parentStdinWrite?.Dispose();
+            parentStdoutRead?.Dispose();
+            childStdoutWrite?.Dispose();
+
+            if (attributeListInitialized && attributeList != IntPtr.Zero)
+                DeleteProcThreadAttributeList(attributeList);
+            if (handleListBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(handleListBuffer);
+            if (attributeList != IntPtr.Zero)
+                Marshal.FreeHGlobal(attributeList);
+            if (environmentBlock != IntPtr.Zero)
+                _ = DestroyEnvironmentBlock(environmentBlock);
+
+            job.Dispose();
+            processHandle?.Dispose();
         }
     }
 
@@ -734,6 +1002,21 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
         public uint ThreadId;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfoExW
+    {
+        public StartupInfoW StartupInfo;
+        public IntPtr AttributeList;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PipeSecurityAttributes
+    {
+        public int Length;
+        public IntPtr SecurityDescriptor;
+        public int InheritHandle;
+    }
+
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
@@ -793,4 +1076,56 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
 
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(SafeProcessHandle hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreatePipe(
+        out SafeFileHandle hReadPipe,
+        out SafeFileHandle hWritePipe,
+        ref PipeSecurityAttributes lpPipeAttributes,
+        uint nSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(
+        SafeFileHandle hObject,
+        uint dwMask,
+        uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InitializeProcThreadAttributeList(
+        IntPtr lpAttributeList,
+        uint dwAttributeCount,
+        uint dwFlags,
+        ref nuint lpSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateProcThreadAttribute(
+        IntPtr lpAttributeList,
+        uint dwFlags,
+        nuint attribute,
+        IntPtr lpValue,
+        nuint cbSize,
+        IntPtr lpPreviousValue,
+        IntPtr lpReturnSize);
+
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+    [DllImport("advapi32.dll", EntryPoint = "CreateProcessAsUserW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessAsUserExW(
+        SafeAccessTokenHandle hToken,
+        string lpApplicationName,
+        System.Text.StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string? lpCurrentDirectory,
+        ref StartupInfoExW lpStartupInfo,
+        out ProcessInformation lpProcessInformation);
 }

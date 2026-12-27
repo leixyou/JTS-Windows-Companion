@@ -7,6 +7,7 @@ public enum DesktopServiceMode
     Service = 0,
     SessionHost = 1,
     UserAgent = 2,
+    PairingPrompt = 3,
 }
 
 public sealed record DesktopServiceLaunchOptions(
@@ -35,6 +36,7 @@ public static class DesktopServiceArguments
             "--service" => ParseServiceMode(args),
             "--session-host" => ParseSessionHostMode(args),
             "--user-agent" => ParseUserAgentMode(args),
+            "--pairing-prompt" => ParsePairingPromptMode(args),
             _ => throw Invalid("DESKTOP_CLI_MODE_INVALID"),
         };
     }
@@ -111,6 +113,24 @@ public static class DesktopServiceArguments
             PipeName: pipeName,
             SessionId: sessionId,
             SharedRootPath: sharedRoot);
+    }
+
+    private static DesktopServiceLaunchOptions ParsePairingPromptMode(string[] args)
+    {
+        if (args.Length == 1)
+        {
+            return new DesktopServiceLaunchOptions(DesktopServiceMode.PairingPrompt);
+        }
+
+        if (args.Length == 3 && string.Equals(args[1], "--session", StringComparison.Ordinal))
+        {
+            var sessionId = RequireInteractiveSessionId(args[2]);
+            return new DesktopServiceLaunchOptions(
+                DesktopServiceMode.PairingPrompt,
+                SessionId: sessionId);
+        }
+
+        throw Invalid("DESKTOP_CLI_PAIRING_PROMPT_ARGUMENTS_INVALID");
     }
 
     private static string RequireSafePipeName(string? value)

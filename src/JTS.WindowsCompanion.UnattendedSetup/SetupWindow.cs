@@ -100,6 +100,7 @@ internal sealed partial class SetupWindow : Window
     internal string ExternalTabLabel => _externalModeTabText.Text;
     internal string Card1TitleLabel => _card1TitleText.Text;
     internal string Card2TitleLabel => _card2TitleText.Text;
+    internal string AutoDiscoveryBannerLabel => _lanAutoDiscoveryBannerText.Text;
     internal string Card2SubtitleLabel => _lanCard2SubtitleText.Text;
     internal bool IsInstalledBannerVisible => _installedBannerBorder.Visibility == Visibility.Visible;
     internal string InstalledBannerText => string.Concat(_installedDeviceText.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text));
@@ -127,6 +128,9 @@ internal sealed partial class SetupWindow : Window
     internal bool IsRegenerateDirectCodeEnabled => _regenerateDirectCodeButton.IsEnabled;
     internal bool IsApprovalCardVisible => _approvalCardBorder.Visibility == Visibility.Visible;
     internal string ApprovalHeaderLabel => _approvalHeaderText.Text;
+    internal bool IsApprovalSasVisible => _approvalSasRow.Visibility == Visibility.Visible;
+    internal string ApprovalSasLabel => _approvalSasPrefixText.Text + _approvalSasValueText.Text;
+    internal string ApprovalSasCodeText => _approvalSasValueText.Text;
     internal string ApprovalFingerprintLabel => _approvalFingerprintValueText.Text;
     internal string? ApprovalFingerprintToolTip => _approvalFingerprintPillBorder.ToolTip as string;
     internal string ApproveButtonLabel => _approveDirectButtonText.Text;
@@ -1636,6 +1640,7 @@ internal sealed partial class SetupWindow : Window
         _lanCard2Content.Visibility = _isLanDirectMode ? Visibility.Visible : Visibility.Collapsed;
         _externalCard2Content.Visibility = _isLanDirectMode ? Visibility.Collapsed : Visibility.Visible;
 
+        _lanAutoDiscoveryBannerText.Text = loc.LanAutoDiscoveryBannerText;
         _lanCard2SubtitleText.Text = loc.LanStep2Subtitle;
         _directCodeWatermarkText.Text = ResolveDirectCodePlaceholder(loc, upgradeReason);
         _directCodeWatermarkText.Visibility = string.IsNullOrEmpty(_directCodeBox.Text)
@@ -1654,6 +1659,19 @@ internal sealed partial class SetupWindow : Window
         if (hasPendingDirect && _lastDirectStatus is not null)
         {
             _approvalHeaderText.Text = loc.FormatIncomingApprovalHeader(_lastDirectStatus.PendingControllerName);
+            var pendingSas = _lastDirectStatus.PendingSasCode;
+            var hasSas = !string.IsNullOrWhiteSpace(pendingSas);
+            _approvalSasRow.Visibility = hasSas ? Visibility.Visible : Visibility.Collapsed;
+            if (hasSas)
+            {
+                _approvalSasPrefixText.Text = loc.ApprovalSasPrefix;
+                _approvalSasValueText.Text = pendingSas!.Trim();
+            }
+            else
+            {
+                _approvalSasValueText.Text = string.Empty;
+            }
+
             _approvalFingerprintPrefixText.Text = loc.ApprovalFingerprintPrefix;
             var fullControllerId = _lastDirectStatus.PendingControllerDeviceId ?? string.Empty;
             _approvalFingerprintValueText.Text = LanDirectInput.FormatCompactHexFingerprint(fullControllerId);
@@ -1835,7 +1853,7 @@ internal sealed partial class SetupWindow : Window
             if (_lastDirectStatus?.HasPendingRequest == true)
             {
                 prefix = loc.PendingApprovalPrefix;
-                detail = loc.FormatLanPendingApprovalDetail(_lastDirectStatus.PendingControllerName);
+                detail = loc.FormatLanPendingApprovalDetail(_lastDirectStatus.PendingControllerName, _lastDirectStatus.PendingSasCode);
             }
             else if (IsAnyPairingBound())
             {

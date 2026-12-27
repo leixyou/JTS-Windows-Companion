@@ -15,10 +15,11 @@ public sealed class WindowsEnrollmentPipeTests
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var identity = WindowsIdentity.GetCurrent();
-        using var server = WindowsEnrollmentNative.CreateServer(identity.User!.Value);
+        var pipeName = $"{EnrollmentManagementWire.PipeName}_Test_{Guid.NewGuid():N}";
+        using var server = WindowsEnrollmentNative.CreateServer(identity.User!.Value, pipeName);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var accept = server.WaitForConnectionAsync(timeout.Token);
-        using var handle = OpenPipe(@"\\.\pipe\" + EnrollmentManagementWire.PipeName, WindowsEnrollmentNative.ClientAccess, 0, IntPtr.Zero,
+        using var handle = OpenPipe(@"\\.\pipe\" + pipeName, WindowsEnrollmentNative.ClientAccess, 0, IntPtr.Zero,
             3, 0x40000000 | 0x00110000, IntPtr.Zero);
         Assert.False(handle.IsInvalid);
         using var client = new NamedPipeClientStream(PipeDirection.InOut, true, true, handle);
@@ -35,10 +36,18 @@ public sealed class WindowsEnrollmentPipeTests
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var identity = WindowsIdentity.GetCurrent();
-        using var server = WindowsEnrollmentNative.CreateServer(identity.User!.Value);
+        var pipeName = $"{EnrollmentManagementWire.PipeName}_Test_{Guid.NewGuid():N}";
+        using var server = WindowsEnrollmentNative.CreateServer(identity.User!.Value, pipeName);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var accept = server.WaitForConnectionAsync(timeout.Token);
-        await Assert.ThrowsAsync<EnrollmentException>(() => WindowsEnrollmentManagementClient.EnrollAsync(EnrollmentCryptoTests.ValidCode, timeout.Token));
+        await Assert.ThrowsAsync<EnrollmentException>(async () =>
+        {
+            using var pipe = await WindowsEnrollmentNative.ConnectAsync(timeout.Token, pipeName);
+            await EnrollmentManagementWire.WriteAsync(
+                pipe,
+                new EnrollmentManagementRequest(1, EnrollmentManagementOperations.Enroll, EnrollmentCryptoTests.ValidCode, null),
+                timeout.Token);
+        });
         // A standard user may be denied by the pipe ACL even before connecting. Admin CI exercises server attestation.
         if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
         {
