@@ -12,9 +12,9 @@ Unattended 2.5 installs three isolated Windows services:
 
 | Service | Account | Start Type | Responsibility |
 | --- | --- | --- | --- |
-| `JTSCompanionAuthority25` | Dedicated standard account (`JTS25A_<id>`) | Automatic | Owns device P-256 identity, `pairings.sqlite`, `control-grants.sqlite`, `desktop-grants.sqlite`, `jobs.sqlite`, outbound relay client and/or native `DirectLanServer` (`49872`), and pinned mutual TLS. |
+| `JTSCompanionAuthority25` | Dedicated standard account (`JTS25A_<id>`) | Automatic | Owns device P-256 identity, `pairings.sqlite`, `control-grants.sqlite`, `desktop-grants.sqlite`, `jobs.sqlite`, outbound relay client and/or native `DirectLanServer` (`49872`) + `DirectMdnsAdvertiser` (`_jts-direct._tcp.local.` on UDP `5353`), and pinned mutual TLS. |
 | `JTSCompanionWorker25` | Dedicated standard account (`JTS25W_<id>`) | Demand | Executes `control-v1` background commands under a separate non-admin local account. |
-| `JTSCompanionDesktop25` | `LocalSystem` (`S-1-5-18`) | Automatic | Listens on protected pipe `\\.\pipe\JTSCompanionDesktopBroker25` (DACL restricted to `SYSTEM` + `AuthoritySid`, verified against live SCM `JTSCompanionAuthority25` PID and signed release manifest) and supervises per-session children inside `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Objects. |
+| `JTSCompanionDesktop25` | `LocalSystem` (`S-1-5-18`) | Automatic | Listens on protected pipe `\\.\pipe\JTSCompanionDesktopBroker25` (DACL restricted to `SYSTEM` + `AuthoritySid`, verified against live SCM `JTSCompanionAuthority25` PID and signed release manifest), supervises per-session children inside `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Objects, and displays interactive user-token `--pairing-prompt` TopMost approval cards. |
 
 For an active `desktop-v1` session, `JTSCompanionDesktop25` supervises two role-separated child processes in the target interactive Windows session:
 
@@ -31,10 +31,11 @@ When LAN Direct Mode is enabled, `JTSCompanionAuthority25` hosts `DirectLanServe
 - Connections from non-private source IPs are rejected before reading any preamble or starting TLS unless explicitly configured otherwise. Allowed ranges are loopback (`127.0.0.0/8`, `::1`), RFC 1918 IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), RFC 3927 link-local (`169.254.0.0/16`), RFC 4193 IPv6 ULA (`fc00::/7`), and IPv6 link-local (`fe80::/10`), with IPv4-mapped IPv6 addresses normalized and per-IP concurrency/rate limits enforced.
 - Every connection begins with the 8-byte `JTSD` header (`0x4A 0x54 0x53 0x44`, version `0x01`, kind `1` = Lane or kind `2` = Enroll, reserved `0x00`, big-endian `uint16` strict JSON length `1..1024`).
 
-### Layer 2: Windows-Minted `jtswin://pair/...` Code & Local Operator Approval (`ALPN: jts-direct-enroll-v1`)
-- The elevated Windows Setup UI requests a 5-minute invitation over the administrator/authority-only named pipe `\\.\pipe\JTSCompanionEnrollment25` (`createDirectInvitation`), producing **`jtswin://pair/<unpadded-base64url>`** with 10 alphabetically sorted JSON keys (including Windows `companionDeviceId`, `companionSpkiBase64`, 256-bit `secretBase64`, `host`, `port: 49872`, `expiresAtUnixSeconds`, and `allowWindows10TLS12`). Secrets are redacted from `ToString()`, logs, and error responses.
-- When the user pastes `jtswin://pair/...` into Mac **`JTS Terminal 2`**, Mac opens a Kind 2 (`Enroll`) connection over TLS (`ALPN: jts-direct-enroll-v1`, pinning Windows SPKI from the invitation), proves possession of both the 256-bit invitation secret (`HMAC-SHA256`) and its P-256 controller key (64-byte IEEE P1363 signature over the 11-line `jts-direct-enroll-v1` transcript), and locks the pairing parameters while receiving `status: "pending"`.
-- Windows Setup displays an incoming approval banner showing the Mac's `controllerName` and `controllerDeviceId` fingerprint. Only when the local Windows administrator clicks **Approve** (`approveDirectPairing`) does Windows durably commit `ControlGrant` + `RelayDevicePairing`, activate the peer epoch, and return `status: "bound"` with a companion-signed 11-line `jts-direct-enroll-ack-v1` receipt on Mac's next 2-second poll.
+### Layer 2: Zero-Paste mDNS Auto-Discovery (`_jts-direct._tcp.local.`), 6-Digit SAS (`jts-direct-sas-v1`) & Session-1 Desktop Approval Popup
+- **Zero-Paste Bonjour / mDNS Discovery (`DirectMdnsAdvertiser`)**: `JTSCompanionAuthority25` runs a pure managed RFC 6762 / RFC 6763 DNS-SD responder over UDP `5353` (`224.0.0.251:5353`, `SO_REUSEADDR`) advertising `_jts-direct._tcp.local.` (`v=1`, `id`, `spki`, `name`, `port`, `tls12`) on active private-LAN IPv4 interfaces, re-scanning adapters every 30s and emitting `TTL=0` goodbye packets on stop.
+- **Discovery-Initiated Enrollment (`jts-direct-discovery-v1`)**: clicking **Pair** on a discovered Windows PC in Mac **`JTS Terminal 2`** opens the standard `JTSD` Kind 2 (`ALPN: jts-direct-enroll-v1`) handshake using a fresh `invitationId` and `discoveryKey = SHA256("jts-direct-discovery-v1\n<companionDeviceId>\n<invitationId>")`, with anti-spam limiting concurrent pending discovery sessions to 1 (120-second TTL). Manual 5-minute **`jtswin://pair/<unpadded-base64url>`** invitation codes remain available in `UnattendedSetup` as a cross-subnet fallback.
+- **Deterministic 6-Digit SAS Verification Code (`jts-direct-sas-v1`)**: both Mac and Windows compute an identical 6-digit code (`"DDD DDD"`, e.g. `"482 917"`) over `SHA256("jts-direct-sas-v1\n<companionSpkiBase64>\n<controllerSpkiBase64>\n<requestTranscript>")`, binding both P-256 SPKIs and the full enrollment transcript.
+- **Background Desktop Approval Popup (`JTSCompanionDesktop25 --pairing-prompt`)**: without requiring `SetupWindow` to be open, `JTSCompanionAuthority25` requests `promptDirectPairing` over `\\.\pipe\JTSCompanionDesktopBroker25`. `JTSCompanionDesktop25` launches `--pairing-prompt` strictly under the real interactive user's logon token (`WTSQueryUserToken`, rejecting `S-1-5-18` `LocalSystem`, passing display fields via stdin JSON with zero argv secrets) inside a kill-on-close Job Object. Clicking **`✓ 批准并绑定此 Mac`** (`Approve`) commits `ControlGrant` + `RelayDevicePairing` immediately; approving, rejecting, or revoking in `SetupWindow` cancels and closes the popup instantaneously.
 
 ### Layer 3: Domain-Separated Pinned mTLS Lanes (`ALPN: jts-direct-v1`) & `"direct://local"` Desktop Grant
 - Every Kind 1 (`control`, `file`, `rdp`, `desktop`) connection negotiates mutual TLS with `ALPN = jts-direct-v1` (strictly isolated from `jts-direct-enroll-v1` and `jts-relay-v1`), verifies pinned device SPKIs, and exchanges an encrypted `RelayBinding` frame.
@@ -47,12 +48,9 @@ When LAN Direct Mode is enabled, `JTSCompanionAuthority25` hosts `DirectLanServe
 
 Inbound firewall access is **never** opened silently:
 
-- **Exact Rule Specification (`WindowsLanFirewallManager`)**:
-  - **Rule Name**: `JTS Companion 2.5 LAN Direct (TCP-In)`
-  - **Direction / Action**: Inbound Allow (`TCP`, Local Port `49872` by default, or configured port `1024..65535`)
-  - **Profile**: `Private` only (`Public` and `Domain` profiles remain blocked)
-  - **Remote Addresses**: `LocalSubnet` only
-  - **Program Path**: exact installed `%ProgramFiles%\JTS Terminal\Companion25\<enrollment-id>\JTS.WindowsCompanion.AuthorityService.exe`
+- **Exact Rule Specifications (`WindowsLanFirewallManager`)**:
+  - **Direct Transport Rule**: `JTS Companion 2.5 LAN Direct (TCP-In)` — Inbound Allow, `TCP`, Local Port `49872` (or configured port `1024..65535`), `Private` profile only, `LocalSubnet` only, bound to `%ProgramFiles%\JTS Terminal\Companion25\<enrollment-id>\JTS.WindowsCompanion.AuthorityService.exe`.
+  - **mDNS Discovery Rule**: `JTS Companion 2.5 LAN Discovery (mDNS UDP-In)` — Inbound Allow, `UDP`, Local Port `5353`, `Private` profile only, `LocalSubnet` only, bound to the exact same `JTS.WindowsCompanion.AuthorityService.exe`.
 - **Mandatory Default-No Prompt**: clicking **Install / Upgrade & Authorize Port 49872** presents an explicit confirmation dialog listing all rule attributes with **No** selected by default (`MessageBoxResult.No`). Declining aborts before modifying services or Windows Firewall.
 - **CLI Mandatory `--authorize-firewall` Gate**: any CLI invocation with `--lan-direct` that omits `--authorize-firewall` fails closed immediately with stderr `LAN_FIREWALL_AUTHORIZATION_REQUIRED`.
 - **In-Place Upgrade from Legacy `:8443` Builds (`WindowsUnattendedInstaller.UpgradeInstalledAsync`)**: if a PC already has an earlier `:8443` installation, Setup displays an amber upgrade notice and upgrades in-place in one click — stopping services, atomically updating the signed binaries in `ProgramDirectory`, registering/updating `JTSCompanionDesktop25`, atomically updating `authority.json` to `schemaVersion: 2` on port `49872` (preserving `enrollmentId`, `deviceId`, dedicated accounts, `identity.sealed`, and SQLite stores), updating the firewall rule to TCP `49872` after explicit **Yes** approval, and immediately minting a fresh `jtswin://pair/...` code.
@@ -65,11 +63,10 @@ Inbound firewall access is **never** opened silently:
 1. Ensure both the Mac and the Windows PC are on the same private local network, and Windows marks the network profile as **Private** (`Settings -> Network & internet -> Properties -> Private network`).
 2. Run `JTS-Windows-Companion-2.5-*.exe` on Windows and approve the UAC elevation prompt.
 3. Select **`⚡ LAN Direct (No RDP, Port 49872)`** (`⚡ 局域网无 RDP 直连 (端口 49872)`). Verify the detected LAN IPv4 (`direct://<LAN-IP>:49872`); check **Windows 10 / Server 2019 Compatibility (Allow TLS 1.2)** only if running on Windows 10 / Server 2019 without TLS 1.3 cipher support.
-4. Click **Install Direct Service & Authorize Port 49872** (or **Upgrade / Apply Direct Config & Authorize Port 49872** on an existing `:8443` machine), review the firewall rule details, and click **Yes**.
-5. Card 2 automatically generates a 5-minute **`jtswin://pair/...`** code. Click **Copy Pairing Code to Mac** (`📋 复制配对码到 Mac`).
-6. In **`JTS Terminal 2`** on your Mac, paste the `jtswin://pair/...` code to start direct pairing.
-7. Within a couple of seconds, Card 2 on Windows highlights the incoming Mac request (`🔔 Incoming Mac Direct Pairing Request: <Mac Name>` + controller device fingerprint). Click **`✓ Approve & Bind This Mac`** (`✓ 批准并绑定此 Mac`).
-8. Mac automatically transitions to **Bound** and connects directly over `jts-direct-v1` (`control`, `file`, and non-RDP `Companion desktop`).
+4. Click **Install Direct Service & Authorize Port 49872** (or **Upgrade / Apply Direct Config & Authorize Port 49872** on an existing `:8443` machine), review the `TCP 49872 + mDNS UDP 5353` Private LocalSubnet firewall rule details, and click **Yes**. You can now close the Setup window if you wish.
+5. Open **`JTS Terminal 2`** on your Mac on the same LAN — this Windows PC appears automatically under **LAN Auto-Discovery** (`_jts-direct._tcp.local.`). Click **Pair** (`一键配对`).
+6. Verify that the **6-digit verification code** (e.g. **`482 917`**) displayed on Mac matches the TopMost notification popup automatically shown on the Windows desktop (or in Setup Card 2), and click **`✓ Approve & Pair Mac`** (`✓ 批准并绑定此 Mac`). *(Cross-subnet fallback: copy the 5-minute `jtswin://pair/...` code from Setup Card 2 into Mac if mDNS multicast is blocked across VLANs.)*
+7. Mac automatically transitions to **Bound** and connects directly over `jts-direct-v1` (`control`, `file`, and non-RDP `Companion desktop`).
 
 ### Option B: Elevated Administrator CLI
 

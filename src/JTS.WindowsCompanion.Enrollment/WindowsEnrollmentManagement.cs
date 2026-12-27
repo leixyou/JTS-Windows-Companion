@@ -11,6 +11,12 @@ public static class WindowsEnrollmentManagementClient
     internal static readonly string[] DirectStatusFields =
     [
         "state", "deviceId", "active", "lanPort", "invitationId", "invitationHost", "invitationPort", "invitationExpiresAtUnixSeconds",
+        "allowWindows10Tls12", "pendingInvitationId", "pendingControllerName", "pendingControllerDeviceId", "pendingSasCode",
+        "pairedControllerName", "pairedControllerDeviceId", "errorCode",
+    ];
+    internal static readonly string[] LegacyDirectStatusFieldsWithoutSas =
+    [
+        "state", "deviceId", "active", "lanPort", "invitationId", "invitationHost", "invitationPort", "invitationExpiresAtUnixSeconds",
         "allowWindows10Tls12", "pendingInvitationId", "pendingControllerName", "pendingControllerDeviceId",
         "pairedControllerName", "pairedControllerDeviceId", "errorCode",
     ];
@@ -84,7 +90,16 @@ public static class WindowsEnrollmentManagementClient
                 throw new EnrollmentException(code.ValueKind == JsonValueKind.String && code.GetString() is { Length: > 0 and <= 128 } text
                     ? text : "ENROLLMENT_REQUEST_FAILED");
             }
-            EnrollmentCrypto.Fields(p, fields);
+            if (ReferenceEquals(fields, DirectStatusFields)
+                && p.ValueKind == JsonValueKind.Object
+                && !p.TryGetProperty("pendingSasCode", out _))
+            {
+                EnrollmentCrypto.Fields(p, LegacyDirectStatusFieldsWithoutSas);
+            }
+            else
+            {
+                EnrollmentCrypto.Fields(p, fields);
+            }
             return JsonSerializer.Deserialize<T>(bytes, ReplyOptions) ?? throw new EnrollmentException("ENROLLMENT_RESPONSE_INVALID");
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)

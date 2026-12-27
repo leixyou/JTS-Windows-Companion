@@ -161,8 +161,8 @@ internal sealed class SetupLocalization
     }
 
     internal string LanFirewallCaption => IsChinese
-        ? "防火墙策略：绝不静默开端口，点击后将请求管理员显式确认（默认：否，仅限专用网络 LocalSubnet，绑定 AuthorityService.exe）。"
-        : "Firewall policy: never opens ports silently; requests explicit admin approval (default: No, Private LocalSubnet, bound to AuthorityService.exe).";
+        ? "防火墙策略：绝不静默开端口，点击后将请求管理员显式确认放行 TCP 49872 + mDNS UDP 5353 (专用网络本地子网，默认：否，绑定 AuthorityService.exe)。"
+        : "Firewall policy: never opens ports silently; requests explicit admin approval for TCP 49872 + mDNS UDP 5353 (Private LocalSubnet, default: No, bound to AuthorityService.exe).";
 
     internal string CopyInfoButton => IsChinese
         ? "复制信息"
@@ -200,9 +200,13 @@ internal sealed class SetupLocalization
         ? "复制此 Windows 配对码到 Mac，并在此批准连接"
         : "Copy Windows Pairing Code to Mac & Approve Here";
 
+    internal string LanAutoDiscoveryBannerText => IsChinese
+        ? "在同一局域网的 Mac 上打开 JTS Terminal 2 即可自动发现本机，核对 6 位数字并点击桌面弹窗「批准」即可绑定；下方配对码仅作跨网段备用"
+        : "Open JTS Terminal 2 on your Mac on the same LAN to auto-discover this PC, verify the 6-digit code, and click Approve on the desktop popup; the pairing code below is only a cross-subnet fallback";
+
     internal string LanStep2Subtitle => IsChinese
-        ? "复制下方一次性配对码到 Mac 端 JTS Terminal 2 发起直连，当 Mac 连接后请在此窗口点击「批准并绑定此 Mac」。"
-        : "Copy this pairing code into JTS Terminal 2 on your Mac to connect, then click Approve here when your Mac connects.";
+        ? "跨网段备用配对码（同一局域网无需复制，直接在 Mac 端点击发现的设备即可）："
+        : "Cross-subnet fallback pairing code (not needed on the same LAN — just click the discovered PC on your Mac):";
 
     internal string DirectCodePlaceholderBeforeInstall => IsChinese
         ? "完成第 1 步安装直连服务后，将自动生成 jtswin://pair/... 配对码"
@@ -294,6 +298,10 @@ internal sealed class SetupLocalization
         ? "控制器设备指纹："
         : "Controller Fingerprint:";
 
+    internal string ApprovalSasPrefix => IsChinese
+        ? "核对码："
+        : "Verification Code:";
+
     internal string ApproveDirectButton => IsChinese
         ? "批准并绑定此 Mac"
         : "Approve & Pair Mac";
@@ -380,19 +388,26 @@ internal sealed class SetupLocalization
     {
         var portText = port.ToString(CultureInfo.InvariantCulture);
         return IsChinese
-            ? $"局域网直连 {directEndpoint} 已就绪（防火墙 TCP {portText} 专用网络已授权），请复制上方配对码到 Mac 并在连接后批准。"
-            : $"LAN Direct {directEndpoint} is active (Windows Firewall TCP {portText} Private LocalSubnet authorized). Copy the pairing code above into your Mac.";
+            ? $"局域网直连 {directEndpoint} 与自动发现已就绪（防火墙 TCP {portText} + mDNS UDP 5353 专用网络本地子网已授权），直接在 Mac 端选择本机并核对 6 位数字即可绑定。"
+            : $"LAN Direct {directEndpoint} and mDNS auto-discovery are active (Firewall TCP {portText} + mDNS UDP 5353 Private LocalSubnet authorized). Select this PC on your Mac to pair.";
     }
 
     internal string FormatLanWaitingForMacDetail(string directEndpoint) => IsChinese
-        ? $"直连端点 {directEndpoint} 正在监听，复制上方配对码到 Mac 端 JTS Terminal 2 后可在此一键批准绑定。"
-        : $"Direct endpoint {directEndpoint} is listening. Copy the pairing code above into JTS Terminal 2 on your Mac.";
+        ? $"直连端点 {directEndpoint} 与局域网自动发现正在广播，在 Mac 端打开 JTS Terminal 2 一键发起配对并核对桌面弹窗 6 位数字即可。"
+        : $"Direct endpoint {directEndpoint} and LAN auto-discovery are active. Open JTS Terminal 2 on your Mac to pair and verify the 6-digit popup code.";
 
-    internal string FormatLanPendingApprovalDetail(string? controllerName)
+    internal string FormatLanPendingApprovalDetail(string? controllerName, string? sasCode = null)
     {
         var safeName = string.IsNullOrWhiteSpace(controllerName)
             ? (IsChinese ? "Mac 设备" : "Mac controller")
             : controllerName.Trim();
+        if (!string.IsNullOrWhiteSpace(sasCode))
+        {
+            return IsChinese
+                ? $"已收到「{safeName}」的直连配对请求（核对码：{sasCode}），请确认与 Mac 屏幕显示的 6 位数字一致后点击「批准并绑定此 Mac」。"
+                : $"Received direct pairing request from \"{safeName}\" (Code: {sasCode}). Confirm the 6-digit code matches your Mac and click Approve.";
+        }
+
         return IsChinese
             ? $"已收到「{safeName}」的直连握手请求，请核对上方设备指纹并点击「批准并绑定此 Mac」。"
             : $"Received direct pairing request from \"{safeName}\". Verify the fingerprint above and click Approve.";
@@ -428,8 +443,8 @@ internal sealed class SetupLocalization
     {
         var portText = port.ToString(CultureInfo.InvariantCulture);
         return IsChinese
-            ? $"授权 Windows 防火墙入站规则 (TCP 端口 {portText})"
-            : $"Authorize Windows Firewall Rule (TCP Port {portText})";
+            ? $"授权 Windows 防火墙入站规则 (TCP {portText} + mDNS UDP 5353 专用网络本地子网)"
+            : $"Authorize Windows Firewall Rules (TCP {portText} + mDNS UDP 5353 Private LocalSubnet)";
     }
 
     internal string SafeOpenFailureMessage => IsChinese

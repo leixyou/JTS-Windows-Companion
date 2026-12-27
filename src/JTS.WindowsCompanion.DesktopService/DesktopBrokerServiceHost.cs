@@ -34,6 +34,7 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
     private readonly IDesktopChildProcessLauncher _childLauncher;
 
     private readonly SemaphoreSlim _topologyGate = new(1, 1);
+    private readonly SemaphoreSlim _pairingPromptGate = new(1, 1);
     private readonly ConcurrentDictionary<Guid, BrokerClientSession> _clientSessions = new();
     private readonly ConcurrentDictionary<Guid, Task> _connectionTasks = new();
     private readonly Dictionary<int, SupervisedSessionHostProxy> _sessionHosts = new();
@@ -140,6 +141,7 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
 
         _disposed = true;
         await ShutdownAllAsync().ConfigureAwait(false);
+        _pairingPromptGate.Dispose();
         _topologyGate.Dispose();
     }
 
@@ -225,7 +227,164 @@ public sealed class DesktopBrokerServiceHost : IAsyncDisposable
             if (handshake.Command == DesktopBrokerWire.OpenSessionCommand && handshake.OpenSession is not null)
             {
                 await ServeOpenSessionAsync(pipe, handshake.OpenSession, serverStoppingToken).ConfigureAwait(false);
+                return;
             }
+
+            if (handshake.Command == DesktopBrokerWire.PromptDirectPairingCommand && handshake.PromptDirectPairing is not null)
+            {
+                await ServePromptDirectPairingAsync(pipe, handshake.PromptDirectPairing, serverStoppingToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ServePromptDirectPairingAsync(
+        NamedPipeServerStream pipe,
+        DesktopBrokerPromptDirectPairingRequest promptRequest,
+        CancellationToken serverStoppingToken)
+    {
+        try
+        {
+            await DesktopBrokerWire.WriteResponseAsync(
+                pipe,
+                DesktopBrokerHandshakeResponse.Success(),
+                serverStoppingToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            return;
+        }
+
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (promptRequest.ExpiresAtUnixSeconds <= nowUnix)
+        {
+            await TryWriteTerminalDecisionReplyAsync(pipe, DesktopBrokerWire.DecisionExpired, serverStoppingToken).ConfigureAwait(false);
+            return;
+        }
+
+        int? targetSessionId;
+        await _topologyGate.WaitAsync(serverStoppingToken).ConfigureAwait(false);
+        try
+        {
+            var consoleId = _environmentProbe.GetActiveConsoleSessionId();
+            var sessions = _environmentProbe.EnumerateSessions();
+            if (consoleId >= 1 && (sessions.Count == 0 || sessions.Any(s => s.SessionId == consoleId)))
+            {
+                targetSessionId = consoleId;
+            }
+            else
+            {
+                targetSessionId = sessions.FirstOrDefault(s => s.SessionId >= 1)?.SessionId
+                    ?? (consoleId >= 1 ? consoleId : null);
+            }
+        }
+        finally
+        {
+            _topologyGate.Release();
+        }
+
+        if (targetSessionId is null || targetSessionId.Value < 1)
+        {
+            await TryWriteTerminalDecisionReplyAsync(pipe, DesktopBrokerWire.DecisionUnavailable, serverStoppingToken).ConfigureAwait(false);
+            return;
+        }
+
+        var remainingSeconds = Math.Clamp(promptRequest.ExpiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 2, 1L, 600L);
+        using var promptCts = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+        promptCts.CancelAfter(TimeSpan.FromSeconds(remainingSeconds));
+
+        var acquiredPromptGate = false;
+        try
+        {
+            acquiredPromptGate = await _pairingPromptGate.WaitAsync(TimeSpan.FromSeconds(2), promptCts.Token).ConfigureAwait(false);
+            if (!acquiredPromptGate)
+            {
+                await TryWriteTerminalDecisionReplyAsync(pipe, DesktopBrokerWire.DecisionUnavailable, serverStoppingToken).ConfigureAwait(false);
+                return;
+            }
+
+            // Watch client pipe for disconnect/EOF so cancelling in AuthorityService (e.g. approved via SetupWindow
+            // or revoked) immediately cancels promptCts and closes the desktop popup window!
+            var disconnectMonitorTask = MonitorPipeDisconnectAsync(pipe, promptCts);
+            string decision;
+            try
+            {
+                decision = await _childLauncher.RunPairingPromptAsync(
+                    targetSessionId.Value,
+                    promptRequest,
+                    promptCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!pipe.IsConnected || serverStoppingToken.IsCancellationRequested)
+                    return;
+
+                decision = DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= promptRequest.ExpiresAtUnixSeconds
+                    ? DesktopBrokerWire.DecisionExpired
+                    : DesktopBrokerWire.DecisionUnavailable;
+            }
+            finally
+            {
+                try { await promptCts.CancelAsync().ConfigureAwait(false); } catch { }
+                try { await disconnectMonitorTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { }
+            }
+
+            if (!DesktopBrokerWire.IsValidPromptDecision(decision))
+                decision = DesktopBrokerWire.DecisionUnavailable;
+
+            if (pipe.IsConnected && !serverStoppingToken.IsCancellationRequested)
+            {
+                await TryWriteTerminalDecisionReplyAsync(pipe, decision, serverStoppingToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (acquiredPromptGate)
+                _pairingPromptGate.Release();
+        }
+    }
+
+    private static async Task MonitorPipeDisconnectAsync(NamedPipeServerStream pipe, CancellationTokenSource cancelOnDisconnect)
+    {
+        var probe = new byte[1];
+        try
+        {
+            while (!cancelOnDisconnect.IsCancellationRequested && pipe.IsConnected)
+            {
+                var read = await pipe.ReadAsync(probe, cancelOnDisconnect.Token).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    await cancelOnDisconnect.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            try { await cancelOnDisconnect.CancelAsync().ConfigureAwait(false); } catch { }
+        }
+    }
+
+    private static async Task TryWriteTerminalDecisionReplyAsync(
+        NamedPipeServerStream pipe,
+        string decision,
+        CancellationToken serverStoppingToken)
+    {
+        try
+        {
+            using var replyTimeout = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+            replyTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            await DesktopBrokerWire.WritePromptDecisionResponseAsync(pipe, decision, replyTimeout.Token).ConfigureAwait(false);
+
+            using var eofWait = CancellationTokenSource.CreateLinkedTokenSource(serverStoppingToken);
+            eofWait.CancelAfter(TimeSpan.FromSeconds(2));
+            var probe = new byte[1];
+            _ = await pipe.ReadAsync(probe, eofWait.Token).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 

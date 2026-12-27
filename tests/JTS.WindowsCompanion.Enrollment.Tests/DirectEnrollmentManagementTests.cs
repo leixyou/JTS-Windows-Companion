@@ -127,6 +127,33 @@ public sealed class DirectEnrollmentManagementTests
         Assert.Equal(parsedCreate.InvitationId, parsedStatus.PendingInvitationId);
         Assert.Equal("MacBook Pro", parsedStatus.PendingControllerName);
         Assert.Equal(controllerDeviceId, parsedStatus.PendingControllerDeviceId);
+        Assert.Equal("560 673", parsedStatus.PendingSasCode);
+
+        // Pre-upgrade 15-field payload (without pendingSasCode) also parses cleanly for rolling upgrades
+        var legacy15FieldJson = Encoding.UTF8.GetBytes($$"""
+            {
+              "state": "pending",
+              "deviceId": "{{parsedStatus.DeviceId}}",
+              "active": true,
+              "lanPort": 49872,
+              "invitationId": "{{parsedCreate.InvitationId:D}}",
+              "invitationHost": "192.168.10.25",
+              "invitationPort": 49872,
+              "invitationExpiresAtUnixSeconds": 1900000000,
+              "allowWindows10Tls12": false,
+              "pendingInvitationId": "{{parsedCreate.InvitationId:D}}",
+              "pendingControllerName": "MacBook Pro",
+              "pendingControllerDeviceId": "{{controllerDeviceId}}",
+              "pairedControllerName": null,
+              "pairedControllerDeviceId": null,
+              "errorCode": null
+            }
+            """);
+        var parsedLegacy15 = WindowsEnrollmentManagementClient.ParseReply<DirectManagementStatus>(
+            legacy15FieldJson,
+            WindowsEnrollmentManagementClient.DirectStatusFields);
+        Assert.Equal(DirectManagementStatus.Pending, parsedLegacy15.State);
+        Assert.Null(parsedLegacy15.PendingSasCode);
 
         // 3. Approve transitions to bound
         var approveReply = await server.DispatchRequestAsync(
@@ -221,7 +248,8 @@ public sealed class DirectEnrollmentManagementTests
                 PendingControllerName: _pendingName,
                 PendingControllerDeviceId: _pendingDeviceId,
                 PairedControllerName: _pairedName,
-                PairedControllerDeviceId: _pairedDeviceId);
+                PairedControllerDeviceId: _pairedDeviceId,
+                PendingSasCode: _pendingInv is null ? null : "560 673");
         }
 
         public Task<DirectManagementStatus> ApproveAsync(Guid invitationId, CancellationToken token)

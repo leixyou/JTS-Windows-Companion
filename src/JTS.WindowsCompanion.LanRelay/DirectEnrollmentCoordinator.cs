@@ -173,6 +173,35 @@ public static class DirectEnrollmentWire
     public static string ComputeHmacBase64(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> transcript)
         => Convert.ToBase64String(HMACSHA256.HashData(secret, transcript));
 
+    public static byte[] DeriveDiscoverySecret(string companionDeviceId, Guid invitationId)
+    {
+        if (!LanRelayWire.IsDeviceId(companionDeviceId) || invitationId == Guid.Empty)
+            throw new LanRelayException("DIRECT_ENROLL_REQUEST_INVALID", 400);
+
+        return SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"jts-direct-discovery-v1\n{companionDeviceId}\n{invitationId:D}"));
+    }
+
+    public static string ComputeSasCode(
+        string companionSpkiBase64,
+        string controllerSpkiBase64,
+        ReadOnlySpan<byte> requestTranscript)
+    {
+        if (string.IsNullOrEmpty(companionSpkiBase64)
+            || string.IsNullOrEmpty(controllerSpkiBase64)
+            || requestTranscript.IsEmpty)
+        {
+            throw new LanRelayException("DIRECT_ENROLL_REQUEST_INVALID", 400);
+        }
+
+        var transcriptText = StrictUtf8.GetString(requestTranscript);
+        var sasInput = Encoding.UTF8.GetBytes(
+            $"jts-direct-sas-v1\n{companionSpkiBase64}\n{controllerSpkiBase64}\n{transcriptText}");
+        var digest = SHA256.HashData(sasInput);
+        var codeInt = BinaryPrimitives.ReadUInt32BigEndian(digest.AsSpan(0, 4)) % 1_000_000u;
+        return string.Create(CultureInfo.InvariantCulture, $"{codeInt / 1000u:D3} {codeInt % 1000u:D3}");
+    }
+
     public static async Task<byte[]> ReadFrameAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -331,7 +360,8 @@ public sealed record DirectInvitationSnapshot(
     Guid? FileGrantId,
     Guid? RdpGrantId,
     long? BoundAtUnixSeconds,
-    long? PairingExpiresAtUnixSeconds);
+    long? PairingExpiresAtUnixSeconds,
+    string? PendingSasCode = null);
 
 public sealed record DirectApprovalReceipt(
     Guid InvitationId,
@@ -352,16 +382,21 @@ public sealed record DirectApprovalReceipt(
 public sealed class DirectEnrollmentCoordinator : IDisposable
 {
     public const int MaximumTrackedInvitations = 64;
+    public const long DefaultDiscoveryLifetimeSeconds = 120;
     public static readonly TimeSpan DefaultGrantLifetime = TimeSpan.FromDays(3650);
 
     private sealed class InvitationEntry : IDisposable
     {
-        public DirectPairingInvitation Invitation { get; }
+        public DirectPairingInvitation? Invitation { get; }
         public Guid InvitationId { get; }
+        public bool IsDiscovery { get; }
+        public long ExpiresAtUnixSeconds { get; }
+        public bool AllowWindows10TLS12 { get; }
         public byte[] SecretBytes { get; }
         public DateTimeOffset CreatedAt { get; }
         public string State { get; set; } = "pending";
         public DirectEnrollmentRequest? LockedRequest { get; set; }
+        public string? SasCode { get; set; }
         public DirectEnrollmentResponse? BoundResponse { get; set; }
         public DirectApprovalReceipt? BoundReceipt { get; set; }
 
@@ -369,7 +404,26 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
         {
             Invitation = invitation;
             InvitationId = invitation.InvitationUuid;
+            IsDiscovery = false;
+            ExpiresAtUnixSeconds = invitation.ExpiresAtUnixSeconds;
+            AllowWindows10TLS12 = invitation.AllowWindows10TLS12;
             SecretBytes = invitation.DecodeSecretBytes();
+            CreatedAt = createdAt;
+        }
+
+        public InvitationEntry(
+            Guid invitationId,
+            byte[] ownedSecretBytes,
+            long expiresAtUnixSeconds,
+            bool allowWindows10Tls12,
+            DateTimeOffset createdAt)
+        {
+            Invitation = null;
+            InvitationId = invitationId;
+            IsDiscovery = true;
+            ExpiresAtUnixSeconds = expiresAtUnixSeconds;
+            AllowWindows10TLS12 = allowWindows10Tls12;
+            SecretBytes = ownedSecretBytes;
             CreatedAt = createdAt;
         }
 
@@ -388,10 +442,21 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
     private readonly string[] _allowedJobKinds;
     private readonly TimeSpan _grantLifetime;
     private readonly TimeProvider _clock;
+    private int _allowDiscoveryTls12;
     private bool _disposed;
 
     public string CompanionDeviceId => _identity.DeviceId;
     public string CompanionSpkiBase64 => _companionSpkiBase64;
+    public bool AllowDiscoveryPairing { get; init; } = true;
+
+    public bool AllowDiscoveryTls12
+    {
+        get => Volatile.Read(ref _allowDiscoveryTls12) != 0;
+        set => Interlocked.Exchange(ref _allowDiscoveryTls12, value ? 1 : 0);
+    }
+
+    public event Action<DirectInvitationSnapshot>? PendingApprovalLocked;
+    public event Action<Guid>? PendingApprovalResolved;
 
     public DirectEnrollmentCoordinator(
         RelayEndpointIdentity identity,
@@ -492,8 +557,12 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
         {
             CheckDisposed();
             if (_invitations.TryGetValue(invitationId, out var entry))
-                return entry.Invitation.AllowWindows10TLS12 ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
+                return entry.AllowWindows10TLS12 ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
         }
+
+        if (AllowDiscoveryPairing)
+            return (AllowDiscoveryTls12 || defaultAllowTls12) ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
+
         return defaultAllowTls12 ? RelayTlsPolicy.ExplicitWindows10Tls12 : RelayTlsPolicy.Tls13;
     }
 
@@ -560,40 +629,134 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
             if (!LanRelayWire.VerifyP256Signature(controllerSpkiBytes, requestTranscript, controllerSignatureBytes))
                 throw new LanRelayException("DIRECT_ENROLL_SIGNATURE_INVALID", 401);
 
-            var nowUnix = _clock.GetUtcNow().ToUnixTimeSeconds();
+            var now = _clock.GetUtcNow();
+            var nowUnix = now.ToUnixTimeSeconds();
+            DirectInvitationSnapshot? newlyLockedSnapshot = null;
+            Guid? newlyExpiredLockedId = null;
+            byte[] serializedReply;
+
             lock (_stateGate)
             {
                 CheckDisposed();
-                if (!_invitations.TryGetValue(request.InvitationId, out var entry))
-                    return DirectEnrollmentResponse.Expired().SerializeToUtf8Bytes();
-
-                var expectedHmac = HMACSHA256.HashData(entry.SecretBytes, requestTranscript);
-                var hmacValid = CryptographicOperations.FixedTimeEquals(expectedHmac, proofHmacBytes);
-                CryptographicOperations.ZeroMemory(expectedHmac);
-                if (!hmacValid)
-                    throw new LanRelayException("DIRECT_ENROLL_HMAC_INVALID", 401);
-
-                if (!entry.Invitation.AllowWindows10TLS12 && request.AllowWindows10TLS12)
-                    throw new LanRelayException("DIRECT_ENROLL_TLS_DOWNGRADE_REJECTED", 403);
-
-                if (entry.LockedRequest is not null && !entry.LockedRequest.SameLockedParameters(request))
-                    throw new LanRelayException("DIRECT_ENROLL_REQUEST_CONFLICT", 409);
-
-                if (string.Equals(entry.State, "bound", StringComparison.Ordinal) && entry.BoundResponse is not null)
-                    return entry.BoundResponse.SerializeToUtf8Bytes();
-
-                if (string.Equals(entry.State, "rejected", StringComparison.Ordinal))
-                    return DirectEnrollmentResponse.Rejected().SerializeToUtf8Bytes();
-
-                if (nowUnix >= entry.Invitation.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
+                if (_invitations.TryGetValue(request.InvitationId, out var entry))
                 {
-                    entry.State = "expired";
-                    return DirectEnrollmentResponse.Expired().SerializeToUtf8Bytes();
-                }
+                    var expectedHmac = HMACSHA256.HashData(entry.SecretBytes, requestTranscript);
+                    var hmacValid = CryptographicOperations.FixedTimeEquals(expectedHmac, proofHmacBytes);
+                    CryptographicOperations.ZeroMemory(expectedHmac);
+                    if (!hmacValid)
+                        throw new LanRelayException("DIRECT_ENROLL_HMAC_INVALID", 401);
 
-                entry.LockedRequest ??= request;
-                return DirectEnrollmentResponse.Pending().SerializeToUtf8Bytes();
+                    if (!entry.AllowWindows10TLS12 && request.AllowWindows10TLS12)
+                        throw new LanRelayException("DIRECT_ENROLL_TLS_DOWNGRADE_REJECTED", 403);
+
+                    if (entry.LockedRequest is not null && !entry.LockedRequest.SameLockedParameters(request))
+                        throw new LanRelayException("DIRECT_ENROLL_REQUEST_CONFLICT", 409);
+
+                    if (string.Equals(entry.State, "bound", StringComparison.Ordinal) && entry.BoundResponse is not null)
+                        return entry.BoundResponse.SerializeToUtf8Bytes();
+
+                    if (string.Equals(entry.State, "rejected", StringComparison.Ordinal))
+                        return DirectEnrollmentResponse.Rejected().SerializeToUtf8Bytes();
+
+                    if (nowUnix >= entry.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
+                    {
+                        if (!string.Equals(entry.State, "expired", StringComparison.Ordinal) && entry.LockedRequest is not null)
+                            newlyExpiredLockedId = entry.InvitationId;
+                        entry.State = "expired";
+                        serializedReply = DirectEnrollmentResponse.Expired().SerializeToUtf8Bytes();
+                    }
+                    else
+                    {
+                        if (entry.LockedRequest is null)
+                        {
+                            entry.LockedRequest = request;
+                            entry.SasCode = DirectEnrollmentWire.ComputeSasCode(
+                                _companionSpkiBase64,
+                                request.ControllerSpkiBase64,
+                                requestTranscript);
+                            newlyLockedSnapshot = ToSnapshotLocked(entry, nowUnix);
+                        }
+
+                        serializedReply = DirectEnrollmentResponse.Pending().SerializeToUtf8Bytes();
+                    }
+                }
+                else
+                {
+                    if (!AllowDiscoveryPairing)
+                        return DirectEnrollmentResponse.Expired().SerializeToUtf8Bytes();
+
+                    var discoveryKey = DirectEnrollmentWire.DeriveDiscoverySecret(_identity.DeviceId, request.InvitationId);
+                    var ownershipTransferred = false;
+                    try
+                    {
+                        var expectedHmac = HMACSHA256.HashData(discoveryKey, requestTranscript);
+                        var hmacValid = CryptographicOperations.FixedTimeEquals(expectedHmac, proofHmacBytes);
+                        CryptographicOperations.ZeroMemory(expectedHmac);
+                        if (!hmacValid)
+                            throw new LanRelayException("DIRECT_ENROLL_HMAC_INVALID", 401);
+
+                        var allowDiscoveryTls12 = AllowDiscoveryTls12;
+                        if (!allowDiscoveryTls12 && request.AllowWindows10TLS12)
+                            throw new LanRelayException("DIRECT_ENROLL_TLS_DOWNGRADE_REJECTED", 403);
+
+                        if (HasActivePairing(request.ControllerDeviceId, now))
+                            throw new LanRelayException("DIRECT_ENROLL_PEER_ALREADY_PAIRED", 409);
+
+                        foreach (var candidate in _invitations.Values)
+                        {
+                            if (string.Equals(candidate.State, "pending", StringComparison.Ordinal)
+                                && nowUnix >= candidate.ExpiresAtUnixSeconds)
+                            {
+                                candidate.State = "expired";
+                            }
+                        }
+
+                        // Anti-spam / anti-popup-flooding: at most 1 active pending discovery session at a time.
+                        var anotherDiscoveryPending = _invitations.Values.Any(e =>
+                            e.IsDiscovery
+                            && e.InvitationId != request.InvitationId
+                            && string.Equals(e.State, "pending", StringComparison.Ordinal)
+                            && nowUnix < e.ExpiresAtUnixSeconds);
+                        if (anotherDiscoveryPending)
+                            return DirectEnrollmentResponse.Rejected().SerializeToUtf8Bytes();
+
+                        PruneStaleInvitationsLocked(nowUnix);
+                        if (_invitations.Count >= MaximumTrackedInvitations)
+                            throw new LanRelayException("DIRECT_INVITATION_CAPACITY_EXCEEDED", 429);
+
+                        var discoveryEntry = new InvitationEntry(
+                            request.InvitationId,
+                            discoveryKey,
+                            nowUnix + DefaultDiscoveryLifetimeSeconds,
+                            allowDiscoveryTls12,
+                            now)
+                        {
+                            LockedRequest = request,
+                            SasCode = DirectEnrollmentWire.ComputeSasCode(
+                                _companionSpkiBase64,
+                                request.ControllerSpkiBase64,
+                                requestTranscript),
+                        };
+                        _invitations.Add(request.InvitationId, discoveryEntry);
+                        ownershipTransferred = true;
+                        newlyLockedSnapshot = ToSnapshotLocked(discoveryEntry, nowUnix);
+                        serializedReply = DirectEnrollmentResponse.Pending().SerializeToUtf8Bytes();
+                    }
+                    finally
+                    {
+                        if (!ownershipTransferred)
+                            CryptographicOperations.ZeroMemory(discoveryKey);
+                    }
+                }
             }
+
+            if (newlyExpiredLockedId is { } expiredId)
+                NotifyPendingResolvedSafe(expiredId);
+
+            if (newlyLockedSnapshot is not null)
+                NotifyPendingLockedSafe(newlyLockedSnapshot);
+
+            return serializedReply;
         }
         finally
         {
@@ -607,6 +770,8 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
             throw new LanRelayException("DIRECT_ENROLL_NOT_FOUND", 404);
 
         var nowUnix = _clock.GetUtcNow().ToUnixTimeSeconds();
+        DirectInvitationSnapshot snapshot;
+        var hadLockedRequest = false;
         lock (_stateGate)
         {
             CheckDisposed();
@@ -616,15 +781,23 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
             if (string.Equals(entry.State, "bound", StringComparison.Ordinal))
                 throw new LanRelayException("DIRECT_ENROLL_ALREADY_BOUND", 409);
 
-            if (nowUnix >= entry.Invitation.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
+            hadLockedRequest = entry.LockedRequest is not null;
+            if (nowUnix >= entry.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
             {
                 entry.State = "expired";
-                return ToSnapshotLocked(entry, nowUnix);
+                snapshot = ToSnapshotLocked(entry, nowUnix);
             }
-
-            entry.State = "rejected";
-            return ToSnapshotLocked(entry, nowUnix);
+            else
+            {
+                entry.State = "rejected";
+                snapshot = ToSnapshotLocked(entry, nowUnix);
+            }
         }
+
+        if (hadLockedRequest)
+            NotifyPendingResolvedSafe(invitationId);
+
+        return snapshot;
     }
 
     public async Task<DirectApprovalReceipt> ApproveAsync(Guid invitationId, CancellationToken cancellationToken = default)
@@ -651,7 +824,7 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
                 if (string.Equals(entry.State, "rejected", StringComparison.Ordinal))
                     throw new LanRelayException("DIRECT_ENROLL_REJECTED", 409);
 
-                if (nowUnix >= entry.Invitation.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
+                if (nowUnix >= entry.ExpiresAtUnixSeconds || string.Equals(entry.State, "expired", StringComparison.Ordinal))
                 {
                     entry.State = "expired";
                     throw new LanRelayException("DIRECT_ENROLL_EXPIRED", 410);
@@ -736,6 +909,7 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
                 }
             }
 
+            NotifyPendingResolvedSafe(invitationId);
             return receipt;
         }
         finally
@@ -806,21 +980,68 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
         }
     }
 
+    private bool HasActivePairing(string controllerDeviceId, DateTimeOffset now)
+    {
+        for (var offset = 0; offset < 4096; offset += 64)
+        {
+            var page = _pairings.ListLocally(offset, 64);
+            foreach (var record in page)
+            {
+                if (string.Equals(record.ControllerDeviceId, controllerDeviceId, StringComparison.Ordinal)
+                    && record.RevokedAt is null
+                    && record.ApprovedAt <= now
+                    && (record.Policy is null || record.Policy.ExpiresAt > now))
+                {
+                    return true;
+                }
+            }
+
+            if (page.Count < 64)
+                break;
+        }
+
+        return false;
+    }
+
+    private void NotifyPendingLockedSafe(DirectInvitationSnapshot snapshot)
+    {
+        try
+        {
+            PendingApprovalLocked?.Invoke(snapshot);
+        }
+        catch
+        {
+            // Observers must never disrupt cryptographic enrollment responses.
+        }
+    }
+
+    private void NotifyPendingResolvedSafe(Guid invitationId)
+    {
+        try
+        {
+            PendingApprovalResolved?.Invoke(invitationId);
+        }
+        catch
+        {
+        }
+    }
+
     private static DirectInvitationSnapshot ToSnapshotLocked(InvitationEntry entry, long nowUnix)
     {
         var status = entry.State;
-        if (string.Equals(status, "pending", StringComparison.Ordinal) && nowUnix >= entry.Invitation.ExpiresAtUnixSeconds)
+        if (string.Equals(status, "pending", StringComparison.Ordinal) && nowUnix >= entry.ExpiresAtUnixSeconds)
         {
             entry.State = "expired";
             status = "expired";
         }
 
         var req = entry.LockedRequest;
+        var pendingSas = string.Equals(status, "pending", StringComparison.Ordinal) ? entry.SasCode : null;
         return new DirectInvitationSnapshot(
             entry.InvitationId,
             status,
-            entry.Invitation.ExpiresAtUnixSeconds,
-            entry.Invitation.AllowWindows10TLS12,
+            entry.ExpiresAtUnixSeconds,
+            entry.AllowWindows10TLS12,
             req?.ControllerName,
             req?.ControllerDeviceId,
             req?.PairingId,
@@ -828,7 +1049,8 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
             req?.FileGrantId,
             req?.RdpGrantId,
             entry.BoundReceipt?.BoundAtUnixSeconds,
-            entry.BoundReceipt?.ExpiresAtUnixSeconds);
+            entry.BoundReceipt?.ExpiresAtUnixSeconds,
+            pendingSas);
     }
 
     private void PruneStaleInvitationsLocked(long nowUnix)
@@ -840,11 +1062,11 @@ public sealed class DirectEnrollmentCoordinator : IDisposable
         var candidate = _invitations.Values
             .Where(e => string.Equals(e.State, "expired", StringComparison.Ordinal)
                 || string.Equals(e.State, "rejected", StringComparison.Ordinal)
-                || (!string.Equals(e.State, "bound", StringComparison.Ordinal) && nowUnix >= e.Invitation.ExpiresAtUnixSeconds))
+                || (!string.Equals(e.State, "bound", StringComparison.Ordinal) && nowUnix >= e.ExpiresAtUnixSeconds))
             .OrderBy(e => e.CreatedAt)
             .FirstOrDefault()
             ?? _invitations.Values
-                .Where(e => string.Equals(e.State, "bound", StringComparison.Ordinal) && nowUnix >= e.Invitation.ExpiresAtUnixSeconds + 600)
+                .Where(e => string.Equals(e.State, "bound", StringComparison.Ordinal) && nowUnix >= e.ExpiresAtUnixSeconds + 600)
                 .OrderBy(e => e.CreatedAt)
                 .FirstOrDefault();
 

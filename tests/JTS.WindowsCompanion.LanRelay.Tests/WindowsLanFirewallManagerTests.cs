@@ -8,20 +8,22 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
     {
         public int ApplyCalls { get; private set; }
         public int RemoveCalls { get; private set; }
-        public LanFirewallRuleSpec? CurrentRule { get; private set; }
+        public Dictionary<string, LanFirewallRuleSpec> Rules { get; } = new(StringComparer.Ordinal);
 
         public ValueTask ApplyInboundTcpRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
+            => ApplyInboundRuleAsync(rule, cancellationToken);
+
+        public ValueTask ApplyInboundRuleAsync(LanFirewallRuleSpec rule, CancellationToken cancellationToken = default)
         {
             ApplyCalls++;
-            CurrentRule = rule;
+            Rules[rule.RuleName] = rule;
             return ValueTask.CompletedTask;
         }
 
         public ValueTask RemoveRuleAsync(string ruleName, CancellationToken cancellationToken = default)
         {
             RemoveCalls++;
-            if (CurrentRule is not null && string.Equals(CurrentRule.RuleName, ruleName, StringComparison.Ordinal))
-                CurrentRule = null;
+            _ = Rules.Remove(ruleName);
             return ValueTask.CompletedTask;
         }
 
@@ -31,23 +33,27 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
             string expectedProgramPath,
             CancellationToken cancellationToken = default)
         {
-            if (CurrentRule is null || !string.Equals(CurrentRule.RuleName, ruleName, StringComparison.Ordinal))
+            if (!Rules.TryGetValue(ruleName, out var rule))
                 return ValueTask.FromResult(new LanFirewallPortStatus(false, false, null, null, null, null, false));
 
+            var expectedProtocol = expectedPort == WindowsLanFirewallManager.MdnsPort
+                && ruleName.Contains("UDP", StringComparison.OrdinalIgnoreCase)
+                ? "UDP"
+                : "TCP";
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            var compliant = CurrentRule.Port == expectedPort
-                && string.Equals(CurrentRule.Protocol, "TCP", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(CurrentRule.Profile, "Private", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(CurrentRule.RemoteAddresses, "LocalSubnet", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(CurrentRule.ProgramPath, expectedProgramPath, comparison);
+            var compliant = rule.Port == expectedPort
+                && string.Equals(rule.Protocol, expectedProtocol, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(rule.Profile, "Private", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(rule.RemoteAddresses, "LocalSubnet", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(rule.ProgramPath, expectedProgramPath, comparison);
 
             return ValueTask.FromResult(new LanFirewallPortStatus(
                 IsRulePresent: true,
                 IsEnabled: true,
-                ConfiguredPort: CurrentRule.Port,
-                Profile: CurrentRule.Profile,
-                RemoteAddresses: CurrentRule.RemoteAddresses,
-                ProgramPath: CurrentRule.ProgramPath,
+                ConfiguredPort: rule.Port,
+                Profile: rule.Profile,
+                RemoteAddresses: rule.RemoteAddresses,
+                ProgramPath: rule.ProgramPath,
                 IsCompliant: compliant));
         }
     }
@@ -129,7 +135,7 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         var consent = LanFirewallAuthorization.GrantExplicitUserConsent(WindowsLanFirewallManager.DefaultPort, _authorityExePath, "Setup UI Checkbox", clock);
         var applied = manager.AuthorizeAndOpenPort(_authorityExePath, consent);
 
-        Assert.Equal(1, backend.ApplyCalls);
+        Assert.Equal(2, backend.ApplyCalls);
         Assert.Equal("JTS Companion 2.5 LAN Direct (TCP-In)", applied.RuleName);
         Assert.Equal(49872, applied.Port);
         Assert.Equal("TCP", applied.Protocol);
@@ -137,14 +143,28 @@ public sealed class WindowsLanFirewallManagerTests : IDisposable
         Assert.Equal("LocalSubnet", applied.RemoteAddresses);
         Assert.Equal(Path.GetFullPath(_authorityExePath), applied.ProgramPath);
 
+        Assert.True(backend.Rules.TryGetValue(WindowsLanFirewallManager.DefaultMdnsRuleName, out var mdnsRule));
+        Assert.Equal("JTS Companion 2.5 LAN Discovery (mDNS UDP-In)", mdnsRule!.RuleName);
+        Assert.Equal(5353, mdnsRule.Port);
+        Assert.Equal("UDP", mdnsRule.Protocol);
+        Assert.Equal("Private", mdnsRule.Profile);
+        Assert.Equal("LocalSubnet", mdnsRule.RemoteAddresses);
+        Assert.Equal(Path.GetFullPath(_authorityExePath), mdnsRule.ProgramPath);
+
         var openStatus = manager.QueryPortStatus(_authorityExePath);
         Assert.True(openStatus.IsRulePresent);
         Assert.True(openStatus.IsEnabled);
         Assert.True(openStatus.IsCompliant);
 
+        var mdnsStatus = manager.QueryMdnsPortStatus(_authorityExePath);
+        Assert.True(mdnsStatus.IsRulePresent);
+        Assert.True(mdnsStatus.IsEnabled);
+        Assert.True(mdnsStatus.IsCompliant);
+
         manager.CloseAndRemovePort();
-        Assert.Equal(1, backend.RemoveCalls);
+        Assert.Equal(2, backend.RemoveCalls);
         Assert.False(manager.QueryPortStatus(_authorityExePath).IsRulePresent);
+        Assert.False(manager.QueryMdnsPortStatus(_authorityExePath).IsRulePresent);
     }
 
     public void Dispose()

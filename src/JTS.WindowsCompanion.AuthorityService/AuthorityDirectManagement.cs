@@ -11,12 +11,13 @@ namespace JTS.WindowsCompanion.AuthorityService;
 /// mints <c>jtswin://pair/...</c> invitations, surfaces pending Mac requests, approves/rejects them and
 /// performs the full local revocation cascade across both direct and relay pairings. Never logs invitation codes or secrets.
 /// </summary>
-internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
+internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement, IDisposable
 {
     private readonly object _gate = new();
     private readonly SemaphoreSlim _revocation = new(1, 1);
     private readonly DirectEnrollmentCoordinator? _enrollment;
     private readonly DirectLanServer? _server;
+    private readonly DirectMdnsAdvertiser? _mdnsAdvertiser;
     private readonly DurableRelayPairingStore _pairings;
     private readonly DurableControlGrantStore _controlGrants;
     private readonly DurableDesktopGrantStore _desktopGrants;
@@ -26,9 +27,13 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
     private readonly string _deviceId;
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, string> _controllerNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, CancellationTokenSource> _activePrompts = [];
+    private readonly Dictionary<Guid, Task> _promptTasks = [];
+    private readonly CancellationTokenSource _shutdownCts = new();
     private Guid? _currentInvitation;
     private string? _currentHost;
     private int _currentPort;
+    private bool _disposed;
 
     internal AuthorityDirectManagement(
         string deviceId,
@@ -40,11 +45,13 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
         IDesktopBrokerClient desktopBroker,
         CompanionControlHost host,
         Func<string, Guid, CancellationToken, ValueTask>? relayRevokePairing,
-        TimeProvider clock)
+        TimeProvider clock,
+        DirectMdnsAdvertiser? mdnsAdvertiser = null)
     {
         _deviceId = deviceId;
         _enrollment = enrollment;
         _server = server;
+        _mdnsAdvertiser = mdnsAdvertiser;
         _pairings = pairings;
         _controlGrants = controlGrants;
         _desktopGrants = desktopGrants;
@@ -52,6 +59,12 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
         _host = host;
         _relayRevokePairing = relayRevokePairing;
         _clock = clock;
+
+        if (_enrollment is not null)
+        {
+            _enrollment.PendingApprovalLocked += OnPendingApprovalLocked;
+            _enrollment.PendingApprovalResolved += OnPendingApprovalResolved;
+        }
     }
 
     internal bool IsActive => _server is not null && _enrollment is not null;
@@ -73,7 +86,12 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
             {
                 // A regenerated code supersedes the previous one: an outstanding, unbound invitation stops being accepted.
                 if (_currentInvitation is { } previous)
+                {
+                    CancelPromptLocked(previous);
                     TryReject(previous);
+                }
+                enrollment.AllowDiscoveryTls12 = allowWindows10Tls12;
+                _mdnsAdvertiser?.SetAllowWindows10Tls12(allowWindows10Tls12);
                 var invitation = enrollment.CreateInvitation(name, host.Trim(), (ushort)effectivePort, allowWindows10Tls12);
                 _currentInvitation = invitation.InvitationUuid;
                 _currentHost = invitation.Host;
@@ -98,6 +116,7 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
     public async Task<DirectManagementStatus> ApproveAsync(Guid invitationId, CancellationToken token)
     {
         var (enrollment, _) = RequireDirectServer();
+        CancelPrompt(invitationId);
         var receipt = await TranslateAsync(() => enrollment.ApproveAsync(invitationId, token)).ConfigureAwait(false);
         lock (_gate)
         {
@@ -112,6 +131,7 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
     {
         token.ThrowIfCancellationRequested();
         var (enrollment, _) = RequireDirectServer();
+        CancelPrompt(invitationId);
         _ = Translate(() => enrollment.Reject(invitationId));
         lock (_gate)
         {
@@ -131,6 +151,7 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
         {
             lock (_gate)
             {
+                CancelAllPromptsLocked();
                 if (namedTarget is { } target && _enrollment?.GetInvitationStatus(target) is { } targetSnap
                     && string.Equals(targetSnap.Status, "pending", StringComparison.Ordinal))
                 {
@@ -286,12 +307,13 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
                 InvitationHost: current is null ? null : _currentHost,
                 InvitationPort: current is null ? null : _currentPort,
                 InvitationExpiresAtUnixSeconds: current?.InvitationExpiresAtUnixSeconds,
-                AllowWindows10Tls12: current?.AllowWindows10TLS12 ?? false,
+                AllowWindows10Tls12: current?.AllowWindows10TLS12 ?? (_enrollment?.AllowDiscoveryTls12 ?? false),
                 PendingInvitationId: chosenPending?.InvitationId,
                 PendingControllerName: chosenPending?.ControllerName,
                 PendingControllerDeviceId: chosenPending?.ControllerDeviceId,
                 PairedControllerName: pairedName,
-                PairedControllerDeviceId: paired?.ControllerDeviceId);
+                PairedControllerDeviceId: paired?.ControllerDeviceId,
+                PendingSasCode: chosenPending?.PendingSasCode);
         }
     }
 
@@ -333,6 +355,140 @@ internal sealed class AuthorityDirectManagement : IDirectEnrollmentManagement
         try { _ = _enrollment.Reject(invitationId); }
         catch (LanRelayException) { /* Already bound, unknown or pruned: nothing left to cancel. */ }
         catch (ObjectDisposedException) { }
+    }
+
+    private void OnPendingApprovalLocked(DirectInvitationSnapshot snapshot)
+    {
+        if (snapshot.InvitationId == Guid.Empty
+            || string.IsNullOrWhiteSpace(snapshot.ControllerName)
+            || string.IsNullOrWhiteSpace(snapshot.ControllerDeviceId)
+            || string.IsNullOrWhiteSpace(snapshot.PendingSasCode))
+        {
+            return;
+        }
+
+        CancellationTokenSource promptCts;
+        lock (_gate)
+        {
+            if (_disposed || _activePrompts.ContainsKey(snapshot.InvitationId))
+                return;
+
+            promptCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
+            _activePrompts[snapshot.InvitationId] = promptCts;
+            _promptTasks[snapshot.InvitationId] = Task.Run(
+                () => RunDesktopApprovalPromptAsync(snapshot, promptCts),
+                CancellationToken.None);
+        }
+    }
+
+    private void OnPendingApprovalResolved(Guid invitationId) => CancelPrompt(invitationId);
+
+    private async Task RunDesktopApprovalPromptAsync(
+        DirectInvitationSnapshot snapshot,
+        CancellationTokenSource promptCts)
+    {
+        try
+        {
+            var remainingSeconds = snapshot.InvitationExpiresAtUnixSeconds - _clock.GetUtcNow().ToUnixTimeSeconds();
+            if (remainingSeconds <= 0)
+                return;
+
+            using var expiryCts = new CancellationTokenSource(
+                TimeSpan.FromSeconds(Math.Clamp(remainingSeconds + 2, 1L, 600L)),
+                _clock);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(promptCts.Token, expiryCts.Token);
+
+            var request = new DirectPairingPromptRequest(
+                snapshot.InvitationId,
+                snapshot.ControllerName!,
+                snapshot.ControllerDeviceId!,
+                snapshot.PendingSasCode!,
+                snapshot.InvitationExpiresAtUnixSeconds);
+
+            var decision = await _desktopBroker.PromptDirectPairingApprovalAsync(request, linkedCts.Token).ConfigureAwait(false);
+            if (promptCts.IsCancellationRequested)
+                return;
+
+            if (string.Equals(decision, DirectPairingPromptDecisions.Approved, StringComparison.Ordinal))
+            {
+                _ = await ApproveAsync(snapshot.InvitationId, _shutdownCts.Token).ConfigureAwait(false);
+            }
+            else if (string.Equals(decision, DirectPairingPromptDecisions.Rejected, StringComparison.Ordinal))
+            {
+                _ = await RejectAsync(snapshot.InvitationId, _shutdownCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Prompt cancellation (SetupWindow action, revocation, expiration) or unavailable desktop broker
+            // is completely non-fatal; SetupWindow polling/approval remains operational.
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_activePrompts.TryGetValue(snapshot.InvitationId, out var active) && ReferenceEquals(active, promptCts))
+                    _activePrompts.Remove(snapshot.InvitationId);
+                _promptTasks.Remove(snapshot.InvitationId);
+            }
+
+            promptCts.Dispose();
+        }
+    }
+
+    private void CancelPrompt(Guid invitationId)
+    {
+        lock (_gate)
+        {
+            CancelPromptLocked(invitationId);
+        }
+    }
+
+    private void CancelPromptLocked(Guid invitationId)
+    {
+        if (_activePrompts.Remove(invitationId, out var cts))
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void CancelAllPromptsLocked()
+    {
+        foreach (var cts in _activePrompts.Values)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        _activePrompts.Clear();
+    }
+
+    public void Dispose()
+    {
+        Task[] pendingTasks;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            CancelAllPromptsLocked();
+            pendingTasks = [.. _promptTasks.Values];
+            _promptTasks.Clear();
+        }
+
+        if (_enrollment is not null)
+        {
+            _enrollment.PendingApprovalLocked -= OnPendingApprovalLocked;
+            _enrollment.PendingApprovalResolved -= OnPendingApprovalResolved;
+        }
+
+        try { _shutdownCts.Cancel(); } catch { }
+        if (pendingTasks.Length > 0)
+        {
+            try { Task.WaitAll(pendingTasks, TimeSpan.FromSeconds(2)); } catch { }
+        }
+
+        _shutdownCts.Dispose();
+        _revocation.Dispose();
     }
 
     private static string DefaultDisplayName()

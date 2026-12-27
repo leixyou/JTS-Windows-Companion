@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using JTS.WindowsCompanion.Pairing;
 using JTS.WindowsCompanion.Relay;
@@ -30,10 +31,61 @@ public sealed record DesktopBrokerSessionContext(
     }
 }
 
+public static class DirectPairingPromptDecisions
+{
+    public const string Approved = "approved";
+    public const string Rejected = "rejected";
+    public const string Expired = "expired";
+    public const string Unavailable = "unavailable";
+
+    public static bool IsValid(string? value)
+        => value is Approved or Rejected or Expired or Unavailable;
+}
+
+public sealed record DirectPairingPromptRequest(
+    Guid InvitationId,
+    string ControllerName,
+    string ControllerDeviceId,
+    string SasCode,
+    long ExpiresAtUnixSeconds)
+{
+    public DirectPairingPromptRequest Validate()
+    {
+        if (InvitationId == Guid.Empty
+            || string.IsNullOrWhiteSpace(ControllerName)
+            || !string.Equals(ControllerName.Trim(), ControllerName, StringComparison.Ordinal)
+            || ControllerName.Any(char.IsControl)
+            || Encoding.UTF8.GetByteCount(ControllerName) > 128
+            || !DesktopGrantWire.IsHex64(ControllerDeviceId)
+            || !IsCanonicalSasCode(SasCode)
+            || ExpiresAtUnixSeconds <= 0)
+        {
+            throw new ArgumentException("Exact sanitized direct pairing prompt parameters are required.");
+        }
+
+        return this;
+    }
+
+    public static bool IsCanonicalSasCode(string? sasCode)
+        => sasCode is { Length: 7 }
+            && char.IsAsciiDigit(sasCode[0])
+            && char.IsAsciiDigit(sasCode[1])
+            && char.IsAsciiDigit(sasCode[2])
+            && sasCode[3] == ' '
+            && char.IsAsciiDigit(sasCode[4])
+            && char.IsAsciiDigit(sasCode[5])
+            && char.IsAsciiDigit(sasCode[6]);
+}
+
 public interface IDesktopBrokerClient
 {
     Task ServeSessionAsync(Stream laneStream, DesktopBrokerSessionContext context, CancellationToken cancellationToken);
     ValueTask RevokeAndDrainOwnerAsync(string ownerDeviceId, Guid? pairingId, CancellationToken cancellationToken);
+
+    Task<string> PromptDirectPairingApprovalAsync(
+        DirectPairingPromptRequest request,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(DirectPairingPromptDecisions.Unavailable);
 }
 
 /// <summary>Portable Named Pipe client speaking the `JTSCompanionDesktopBroker25` v1 handshake contract.</summary>
@@ -131,6 +183,112 @@ public sealed class NamedPipeDesktopBrokerClient : IDesktopBrokerClient
         });
         await WriteHandshakeFrameAsync(pipe, revokeCommand, drainDeadline.Token).ConfigureAwait(false);
         await ReadAndVerifyHandshakeReplyAsync(pipe, "DESKTOP_BROKER_DRAIN_FAILED", drainDeadline.Token).ConfigureAwait(false);
+    }
+
+    public async Task<string> PromptDirectPairingApprovalAsync(
+        DirectPairingPromptRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Validate();
+
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (request.ExpiresAtUnixSeconds <= nowUnix)
+            return DirectPairingPromptDecisions.Expired;
+
+        await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectDeadline.CancelAfter(_connectTimeout);
+            await pipe.ConnectAsync(connectDeadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            return DirectPairingPromptDecisions.Unavailable;
+        }
+
+        using (var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            handshakeDeadline.CancelAfter(_handshakeTimeout);
+            var promptCommand = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                version = 1,
+                command = "promptDirectPairing",
+                invitationId = request.InvitationId.ToString("D"),
+                controllerName = request.ControllerName,
+                controllerDeviceId = request.ControllerDeviceId,
+                sasCode = request.SasCode,
+                expiresAtUnixSeconds = request.ExpiresAtUnixSeconds,
+            });
+            await WriteHandshakeFrameAsync(pipe, promptCommand, handshakeDeadline.Token).ConfigureAwait(false);
+            await ReadAndVerifyHandshakeReplyAsync(pipe, "DESKTOP_BROKER_PROMPT_REJECTED", handshakeDeadline.Token).ConfigureAwait(false);
+        }
+
+        var remainingSeconds = Math.Clamp(request.ExpiresAtUnixSeconds - DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 10, 5L, 600L);
+        using var decisionDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        decisionDeadline.CancelAfter(TimeSpan.FromSeconds(remainingSeconds));
+        using var closePipeOnCancel = cancellationToken.Register(() =>
+        {
+            try { pipe.Dispose(); } catch { }
+        });
+
+        try
+        {
+            return await ReadPromptDecisionReplyAsync(pipe, decisionDeadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (IOException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return DirectPairingPromptDecisions.Expired;
+        }
+        catch (IOException)
+        {
+            return DirectPairingPromptDecisions.Unavailable;
+        }
+    }
+
+    private static async Task<string> ReadPromptDecisionReplyAsync(Stream pipe, CancellationToken token)
+    {
+        var header = new byte[4];
+        await pipe.ReadExactlyAsync(header, token).ConfigureAwait(false);
+        var length = BinaryPrimitives.ReadUInt32BigEndian(header);
+        if (length is < 1 or > MaximumHandshakeFrameBytes)
+            throw new ControlProtocolException("DESKTOP_BROKER_FRAME_LIMIT");
+
+        var body = new byte[length];
+        await pipe.ReadExactlyAsync(body, token).ConfigureAwait(false);
+        if (body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF)
+            throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID");
+        try { _ = DesktopGrantWire.StrictUtf8.GetString(body); }
+        catch (ArgumentException) { throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID"); }
+
+        using var doc = ControlWire.Parse(body);
+        var root = doc.RootElement;
+        ControlWire.Fields(root, "version", "decision");
+        if (ControlWire.Integer(root, "version") != 1)
+            throw new ControlProtocolException("DESKTOP_BROKER_VERSION_UNSUPPORTED");
+
+        var decision = ControlWire.Text(root, "decision", 32);
+        if (!DirectPairingPromptDecisions.IsValid(decision))
+            throw new ControlProtocolException("DESKTOP_BROKER_PROTOCOL_INVALID");
+
+        return decision;
     }
 
     private static async Task WriteHandshakeFrameAsync(Stream pipe, byte[] payload, CancellationToken token)

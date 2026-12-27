@@ -53,6 +53,7 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
     public DateTimeOffset IdentityExpiresAt => expiry;
     internal EmbeddedLanRelayServer? LanRelay { get; init; }
     internal DirectLanServer? DirectLan { get; init; }
+    internal DirectMdnsAdvertiser? DirectMdns { get; init; }
     internal AuthorityDirectManagement? DirectManagement { get; init; }
     /// <summary>True when outbound relay polling loops run (an external relay origin is configured).</summary>
     internal bool RelayLoopsEnabled { get; init; } = true;
@@ -102,7 +103,8 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
     /// scheduler completion is supervised instead of <see cref="CompanionRelayControlService.RunAsync"/>.
     /// </summary>
     internal static AuthorityRuntime OwnDirect(CompanionRelayControlService service, DirectLanServer directLan,
-        AuthorityDirectManagement directManagement, bool relayLoops, DateTimeOffset expiry, IReadOnlyList<IDisposable> resources,
+        DirectMdnsAdvertiser? directMdns, AuthorityDirectManagement directManagement, bool relayLoops,
+        DateTimeOffset expiry, IReadOnlyList<IDisposable> resources,
         params Func<CancellationToken, Task>[] additional)
         => new(
             expiry,
@@ -111,6 +113,8 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 : [token2 => SuperviseHostAsync(service.Host, token2), .. additional], token),
             async () =>
             {
+                if (directMdns is not null)
+                    await directMdns.StopAsync().ConfigureAwait(false);
                 // Stop accepting and cut direct sockets before the shared control host drains.
                 await directLan.StopAsync().ConfigureAwait(false);
                 await service.DisposeAsync().ConfigureAwait(false);
@@ -118,6 +122,7 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
             resources)
         {
             DirectLan = directLan,
+            DirectMdns = directMdns,
             DirectManagement = directManagement,
             RelayLoopsEnabled = relayLoops,
         };
@@ -386,6 +391,7 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 desktopBroker: desktopBroker);
 
             DirectLanServer? directLan = null;
+            DirectMdnsAdvertiser? directMdns = null;
             DirectEnrollmentCoordinator? directEnrollment = null;
             Func<string, Guid, CancellationToken, ValueTask> revokePairing = service.RevokePairingAsync;
             Func<string, Guid, CancellationToken, ValueTask> revokeGrant = service.RevokeGrantDurablyAsync;
@@ -450,6 +456,18 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
 
                 // Listen before the management pipe can mint invitations naming this port.
                 directLan.Start();
+
+                directMdns = new DirectMdnsAdvertiser(new DirectMdnsAdvertiserOptions
+                {
+                    CompanionDeviceId = config.DeviceId,
+                    CompanionSpkiBase64 = identityDescription.PublicKeySpkiBase64,
+                    LanPort = directLan.BoundPort,
+                    AllowWindows10Tls12 = directEnrollment.AllowDiscoveryTls12,
+                    FilterBindAddress = directLanConfig.BindAddress,
+                });
+                resources.Add(directMdns);
+                directMdns.Start();
+
                 if (!relayLoops)
                 {
                     // jts-pair:// relay codes cannot complete without a relay; LAN Direct uses Windows-generated jtswin://pair codes.
@@ -467,7 +485,9 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 desktopBroker,
                 service.Host,
                 relayLoops ? service.RevokePairingAsync : null,
-                effectiveClock);
+                effectiveClock,
+                directMdns);
+            resources.Add(directManagement);
 
             var enrollment = new EnrollmentCoordinator(
                 State("enrollment-attempts.sealed"),
@@ -497,7 +517,7 @@ internal sealed class AuthorityRuntime(DateTimeOffset expiry, Func<CancellationT
                 components.Add(managementLoop);
 
             if (directLan is not null)
-                return OwnDirect(service, directLan, directManagement, relayLoops, identityDescription.CertificateExpiresAt, resources, [.. components]);
+                return OwnDirect(service, directLan, directMdns, directManagement, relayLoops, identityDescription.CertificateExpiresAt, resources, [.. components]);
             return new AuthorityRuntime(
                 identityDescription.CertificateExpiresAt,
                 token => RunTogetherAsync([service.RunAsync, .. components], token),

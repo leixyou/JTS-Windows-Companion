@@ -40,7 +40,8 @@ public sealed record DirectManagementStatus(
     string? PendingControllerDeviceId,
     string? PairedControllerName,
     string? PairedControllerDeviceId,
-    string? ErrorCode = null)
+    string? ErrorCode = null,
+    string? PendingSasCode = null)
 {
     public const string Idle = "idle";
     public const string Waiting = "waiting";

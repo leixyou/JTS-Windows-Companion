@@ -347,24 +347,24 @@ internal static class LanDirectInput
 
         if (language == SetupLanguage.Chinese)
         {
-            return "局域网无 RDP 直连模式需要在 Windows Defender 防火墙中创建一条入站放行规则，以便同一局域网内的 Mac 无需启用 RDP 即可安全连接此电脑。\r\n\r\n"
-                + $"规则名称 (Rule Name): {WindowsLanFirewallManager.DefaultRuleName}\r\n"
+            return "局域网无 RDP 直连模式需要在 Windows Defender 防火墙中创建入站放行规则（TCP 直连 + mDNS 局域网自动发现），以便同一局域网内的 Mac 无需启用 RDP 或粘贴配对码即可自动发现并安全连接此电脑。\r\n\r\n"
+                + $"规则名称 (Rule Names): {WindowsLanFirewallManager.DefaultRuleName} / {WindowsLanFirewallManager.DefaultMdnsRuleName}\r\n"
                 + "方向与操作 (Direction & Action): 入站允许 (Inbound Allow)\r\n"
-                + $"协议与本地端口 (Protocol & Port): TCP {portText}\r\n"
+                + $"协议与本地端口 (Protocol & Port): TCP {portText} + mDNS UDP 5353 (专用网络本地子网)\r\n"
                 + "网络配置文件 (Profile): 仅限专用网络 (Private only — 公用与域网络保持阻断)\r\n"
                 + "远端地址范围 (Remote Addresses): 仅限本地子网 (LocalSubnet only)\r\n"
                 + $"绑定程序路径 (Program Path): {fullProgramPath}\r\n\r\n"
-                + $"是否显式确认授权创建此入站防火墙规则并放行 TCP {portText} 端口？（默认选择：否）";
+                + $"是否显式确认授权创建入站防火墙规则并放行 TCP {portText} + mDNS UDP 5353 (专用网络本地子网)？（默认选择：否）";
         }
 
-        return "LAN Direct Mode requires opening an inbound Windows Defender Firewall rule so your Mac on the local network can reach this computer without RDP.\r\n\r\n"
-            + $"Rule Name: {WindowsLanFirewallManager.DefaultRuleName}\r\n"
+        return "LAN Direct Mode requires opening inbound Windows Defender Firewall rules (TCP direct transport + mDNS LAN auto-discovery) so your Mac on the local network can discover and reach this computer without RDP.\r\n\r\n"
+            + $"Rule Names: {WindowsLanFirewallManager.DefaultRuleName} / {WindowsLanFirewallManager.DefaultMdnsRuleName}\r\n"
             + "Direction & Action: Inbound Allow\r\n"
-            + $"Protocol & Local Port: TCP {portText}\r\n"
+            + $"Protocol & Local Port: TCP {portText} + mDNS UDP 5353 (Private LocalSubnet)\r\n"
             + "Network Profile: Private only (Public and Domain networks stay blocked)\r\n"
             + "Remote Addresses: LocalSubnet only\r\n"
             + $"Program Path: {fullProgramPath}\r\n\r\n"
-            + $"Do you explicitly authorize creating this inbound firewall rule and opening TCP port {portText}?";
+            + $"Do you explicitly authorize creating these inbound firewall rules for TCP {portText} + mDNS UDP 5353 (Private LocalSubnet)?";
     }
 
     internal static LanFirewallRuleSpec AuthorizeAndOpenFirewallPort(

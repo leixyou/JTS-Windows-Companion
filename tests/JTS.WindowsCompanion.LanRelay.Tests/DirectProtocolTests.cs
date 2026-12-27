@@ -188,16 +188,26 @@ public sealed class DirectProtocolTests
         using var mac = new TestEndpointFixture("Studio MacBook Pro");
         using var impostorMac = new TestEndpointFixture("Impostor MacBook");
 
-        // 1. Unknown invitationId -> exact 5-key "expired" response with nulls
+        // 1. Unknown invitationId with non-discovery secret -> fails closed under default AllowDiscoveryPairing=true,
+        //    and returns exact 5-key "expired" response when AllowDiscoveryPairing=false.
         var fakeInvitation = DirectPairingInvitation.Create(
             "GhostPC", "127.0.0.1", env.Companion.DeviceId, env.Companion.SpkiBase64,
             port: env.Server.BoundPort, clock: env.Clock);
-        var unknownReply = await PollDirectEnrollmentAsync(
-            fakeInvitation, mac, "Mac 1", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-        Assert.Equal("expired", unknownReply.Status);
-        Assert.Null(unknownReply.BoundAtUnixSeconds);
-        Assert.Null(unknownReply.ExpiresAtUnixSeconds);
-        Assert.Null(unknownReply.CompanionSignatureBase64);
+        await Assert.ThrowsAnyAsync<Exception>(() => PollDirectEnrollmentAsync(
+            fakeInvitation, mac, "Mac 1", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()));
+
+        await using (var noDiscoveryEnv = new DirectServerTestHarness(allowDiscoveryPairing: false))
+        {
+            var disabledUnknownInv = DirectPairingInvitation.Create(
+                "GhostPC", "127.0.0.1", noDiscoveryEnv.Companion.DeviceId, noDiscoveryEnv.Companion.SpkiBase64,
+                port: noDiscoveryEnv.Server.BoundPort, clock: noDiscoveryEnv.Clock);
+            var unknownReply = await PollDirectEnrollmentAsync(
+                disabledUnknownInv, mac, "Mac 1", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            Assert.Equal("expired", unknownReply.Status);
+            Assert.Null(unknownReply.BoundAtUnixSeconds);
+            Assert.Null(unknownReply.ExpiresAtUnixSeconds);
+            Assert.Null(unknownReply.CompanionSignatureBase64);
+        }
 
         // 2. Active invitation -> pending -> reject -> rejected
         var rejInvitation = env.Enrollment.CreateInvitation("WinWorkstation", "127.0.0.1", env.Server.BoundPort);
@@ -809,7 +819,7 @@ public sealed class DirectProtocolTests
         public DirectEnrollmentCoordinator Enrollment { get; }
         public DirectLanServer Server { get; }
 
-        public DirectServerTestHarness()
+        public DirectServerTestHarness(bool allowDiscoveryPairing = true)
         {
             Pairings = DurableRelayPairingStore.CreateNew(Path.Combine(_dir.FullName, "pairings.sqlite"), Companion.DeviceId, _protector, clock: Clock);
             ControlGrants = DurableControlGrantStore.CreateNew(Path.Combine(_dir.FullName, "control-grants.sqlite"), _protector, clock: Clock);
@@ -841,7 +851,10 @@ public sealed class DirectProtocolTests
                 activatePairing: (owner, pid, token) =>
                     serverRef is not null ? serverRef.ActivatePairingAsync(owner, pid, token) : ValueTask.CompletedTask,
                 companionSpkiBase64: Companion.SpkiBase64,
-                clock: Clock);
+                clock: Clock)
+            {
+                AllowDiscoveryPairing = allowDiscoveryPairing,
+            };
 
             Server = new DirectLanServer(
                 new DirectLanServerOptions

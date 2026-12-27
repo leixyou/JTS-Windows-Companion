@@ -99,7 +99,8 @@ public sealed class SetupFluentUiTests
         {
             var prompt = LanDirectInput.BuildFirewallAuthorizationPrompt(49872, authorityPath, language);
             Assert.Contains(WindowsLanFirewallManager.DefaultRuleName, prompt);
-            Assert.Contains("TCP 49872", prompt);
+            Assert.Contains(WindowsLanFirewallManager.DefaultMdnsRuleName, prompt);
+            Assert.Contains("TCP 49872 + mDNS UDP 5353", prompt);
             Assert.Contains("Private", prompt);
             Assert.Contains("LocalSubnet", prompt);
             Assert.Contains(authorityPath, prompt);
@@ -138,6 +139,8 @@ public sealed class SetupFluentUiTests
             Assert.Equal("direct://192.168.8.198:49872", window.LanUrlPreviewText);
             Assert.Equal("本机局域网直连服务 · 端口 49872", window.Card1TitleLabel);
             Assert.Equal("复制此 Windows 配对码到 Mac，并在此批准连接", window.Card2TitleLabel);
+            Assert.Contains("在同一局域网的 Mac 上打开 JTS Terminal 2 即可自动发现本机", window.AutoDiscoveryBannerLabel);
+            Assert.Contains("下方配对码仅作跨网段备用", window.AutoDiscoveryBannerLabel);
             Assert.Equal("安装直连服务并授权放行 49872 端口", window.InstallLanDirectLabel);
             Assert.Equal("安装后自动生成", window.DirectExpiryPillLabel);
             Assert.True(window.IsDirectCodeReadOnly);
@@ -523,19 +526,23 @@ public sealed class SetupFluentUiTests
             window.SetLanIpForTesting("10.0.0.42");
             Assert.Equal("10.0.0.42", lastMintedHost);
 
-            // Incoming MacBook Pro pairing request displays approval card with compact hex fingerprint + tooltip
+            // Incoming MacBook Pro pairing request displays approval card with 6-digit SAS code + compact hex fingerprint + tooltip
             currentDirect = currentDirect with
             {
                 State = DirectManagementStatus.Pending,
                 PendingInvitationId = invId,
                 PendingControllerName = "MacBook Pro",
                 PendingControllerDeviceId = SampleMacDeviceId,
+                PendingSasCode = "560 673",
             };
             await window.TriggerRefreshStatusAsync();
 
             Assert.True(window.IsApprovalCardVisible);
             Assert.Equal("待批准 Mac 连接", window.StatusPillLabel);
             Assert.Equal("收到 Mac 直连配对请求：MacBook Pro", window.ApprovalHeaderLabel);
+            Assert.True(window.IsApprovalSasVisible);
+            Assert.Equal("560 673", window.ApprovalSasCodeText);
+            Assert.Equal("核对码：560 673", window.ApprovalSasLabel);
             Assert.Equal("a3f9:c812:4b70 … e91d:04c2", window.ApprovalFingerprintLabel);
             Assert.Equal(SampleMacDeviceId, window.ApprovalFingerprintToolTip);
             Assert.True(window.IsApproveButtonEnabled);
@@ -638,7 +645,7 @@ public sealed class SetupFluentUiTests
                 SetupWindowSnapshotRenderer.RenderToPng(codeWindow, zhCodePath, width: 920, height: 680, dpi: 144);
                 VerifyRenderedPng(zhCodePath, expectedPixelWidth: 1380, expectedPixelHeight: 1020);
 
-                // 2. setup_direct_zh_approve.png (ZH, incoming "MacBook Pro" approval card with both buttons)
+                // 2. setup_direct_zh_approve.png (ZH, incoming "MacBook Pro" approval card with 6-digit SAS + both buttons)
                 var pendingStatus = waitingStatus with
                 {
                     State = DirectManagementStatus.Pending,
@@ -646,6 +653,7 @@ public sealed class SetupFluentUiTests
                     PendingInvitationId = invId,
                     PendingControllerName = "MacBook Pro",
                     PendingControllerDeviceId = SampleMacDeviceId,
+                    PendingSasCode = "560 673",
                 };
                 var pendingInvitation = invitation with
                 {
