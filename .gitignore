@@ -10,6 +10,7 @@ build/
 *.suo
 .DS_Store
 *.pem
+!packaging/release-public-key.pem
 *.pfx
 *.p12
 *.key
