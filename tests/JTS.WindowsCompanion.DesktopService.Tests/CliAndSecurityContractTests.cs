@@ -92,6 +92,18 @@ public sealed class CliAndSecurityContractTests
     }
 
     [Fact]
+    public void CrossSessionLaunchPrivileges_IncludeTcbAssignPrimaryTokenAndIncreaseQuota()
+    {
+        Assert.Equal(
+            ["SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"],
+            Win32TokenHelpers.CrossSessionLaunchPrivileges);
+
+        // Enabling present privileges on current process token must never throw even under non-elevated test users.
+        Win32TokenHelpers.EnableCurrentProcessPrivilegesIfPresent("SeChangeNotifyPrivilege");
+        Win32TokenHelpers.EnableCurrentProcessPrivilegesIfPresent(Win32TokenHelpers.CrossSessionLaunchPrivileges);
+    }
+
+    [Fact]
     public void BrokerPipeDacl_GrantsAccessOnlyToLocalSystemAndConfiguredAuthoritySid()
     {
         const string AuthoritySid = "S-1-5-21-111111111-222222222-333333333-1005";

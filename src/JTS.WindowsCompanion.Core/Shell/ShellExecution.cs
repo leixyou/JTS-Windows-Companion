@@ -100,12 +100,18 @@ public sealed class CurrentUserPowerShellExecutor
     private static readonly string[] SafeInheritedEnvironment =
     [
         "SystemRoot",
+        "SystemDrive",
         "WINDIR",
         "TEMP",
         "TMP",
         "PATH",
         "PATHEXT",
         "COMSPEC",
+        "COMPUTERNAME",
+        "USERNAME",
+        "USERDOMAIN",
+        "HOMEDRIVE",
+        "HOMEPATH",
         "USERPROFILE",
         "LOCALAPPDATA",
         "APPDATA",
@@ -130,9 +136,10 @@ public sealed class CurrentUserPowerShellExecutor
         }
 
         var workingDirectory = _policy.Validate(request);
+        var systemPowerShell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         var startInfo = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = File.Exists(systemPowerShell) ? systemPowerShell : "powershell.exe",
             WorkingDirectory = workingDirectory.FullPath,
             UseShellExecute = false,
             RedirectStandardInput = true,
@@ -205,6 +212,16 @@ public sealed class CurrentUserPowerShellExecutor
         foreach (var pair in inherited)
         {
             startInfo.Environment[pair.Name] = pair.Value!;
+        }
+
+        if (!startInfo.Environment.ContainsKey("COMPUTERNAME") && !string.IsNullOrWhiteSpace(Environment.MachineName))
+        {
+            startInfo.Environment["COMPUTERNAME"] = Environment.MachineName;
+        }
+
+        if (!startInfo.Environment.ContainsKey("USERNAME") && !string.IsNullOrWhiteSpace(Environment.UserName))
+        {
+            startInfo.Environment["USERNAME"] = Environment.UserName;
         }
 
         foreach (var pair in requestedEnvironment ?? new Dictionary<string, string>())

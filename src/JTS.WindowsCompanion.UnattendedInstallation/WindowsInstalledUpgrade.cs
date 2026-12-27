@@ -515,6 +515,15 @@ internal static class WindowsInstalledUpgrade
                 InstallationPublishedContract.BuildSharedDirectorySddl(authorityAccount.Sid, workerAccount.Sid));
         }
 
+        var workerProfileDir = Path.Combine(dataRoot, "worker-profile");
+        InstallJournal.RejectLinks(workerProfileDir);
+        if (!Directory.Exists(workerProfileDir))
+        {
+            WindowsExclusiveDirectory.Create(
+                workerProfileDir,
+                InstallationPublishedContract.BuildWorkerProfileDirectorySddl(workerAccount.Sid));
+        }
+
         stop.ThrowIfCancellationRequested();
         using var manager = InstallationScmNative.OpenManager(null, null, 3); // SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE
         InstallationScmNative.Require(!manager.IsInvalid, "INSTALL_SERVICE_INSPECTION_UNAVAILABLE");

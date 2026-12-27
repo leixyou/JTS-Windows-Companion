@@ -15,6 +15,17 @@ public sealed class UpgradeConfigurationTests
     }
 
     [Fact]
+    public void WorkerProfileDirectorySddl_GrantsFullControlOnlyToSystemAdminsAndWorkerSid()
+    {
+        const string authoritySid = "S-1-5-21-123456789-234567890-345678901-1005";
+        const string workerSid = "S-1-5-21-123456789-234567890-345678901-1006";
+        var sddl = InstallationPublishedContract.BuildWorkerProfileDirectorySddl(workerSid);
+        Assert.Equal($"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{workerSid})", sddl);
+        Assert.DoesNotContain(authoritySid, sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain(";;;IU", sddl, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void UpgradesLegacy8443V2AndV1ConfigurationsToPort49872PreservingIdentityAndAccounts()
     {
         var enrollmentId = Guid.Parse("a1b2c3d4-e5f6-4789-abcd-0123456789ab");

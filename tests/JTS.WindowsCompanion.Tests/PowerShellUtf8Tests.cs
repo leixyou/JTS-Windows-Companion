@@ -38,6 +38,10 @@ public sealed class PowerShellUtf8Tests
     {
         var result = await ExecuteAsync(UnicodeScript, approvedBrokerPath: false);
         AssertUnicode(result);
+
+        var identityResult = await ExecuteAsync("Write-Output \"USER=$env:USERNAME;HOST=$env:COMPUTERNAME\"", approvedBrokerPath: false);
+        Assert.Equal(0, identityResult.ExitCode);
+        Assert.Contains($"USER={Environment.UserName};HOST={Environment.MachineName}", identityResult.StandardOutput, StringComparison.OrdinalIgnoreCase);
     }
 
     [WindowsIntegrationFact]

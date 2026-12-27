@@ -47,8 +47,9 @@ public static class WindowsWorkerServiceHost
                 for (var i = 0; i < 8; i++) values[i] = ReadArgument(Marshal.ReadIntPtr(arguments, i * IntPtr.Size));
                 if (values[0] != WorkerLaunchArguments.ServiceName) throw new WorkerServiceException("WORKER_SERVICE_ARGUMENTS_INVALID");
                 var descriptor = WorkerLaunchArguments.Decode(values[1..]);
-                // Reduce only this SCM service process before Running permits authority attachment or any Worker IPC.
+                // Reduce only this SCM service process and grant verified authority supervision before Running permits attachment.
                 WindowsStandardAccount.RestrictServiceCurrent(descriptor.WorkerSid);
+                WindowsWorkerEndpoint.PrepareServiceSupervision(descriptor);
                 lock (_gate)
                 {
                     if (_stopping) throw new WorkerServiceException("WORKER_SERVICE_START_CANCELLED");

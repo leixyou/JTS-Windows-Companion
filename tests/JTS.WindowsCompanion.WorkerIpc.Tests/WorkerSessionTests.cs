@@ -153,6 +153,21 @@ public sealed class WorkerSessionTests
             new Supervisor(), job.Binding, job.Payload, new Sink(), default).AsTask());
         await worker.WaitAsync(TimeSpan.FromSeconds(3));
     }
+    [Fact]
+    public void AllowCurrentPeerIsIdempotentForIdenticalPeerRightsOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        AllowCurrentPeerIdempotentWindows();
+    }
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void AllowCurrentPeerIdempotentWindows()
+    {
+        const string peerSid = "S-1-5-21-987654321-123456789-111222333-1999";
+        WindowsPeerProcessAccess.AllowCurrentPeer(peerSid, supervision: false);
+        WindowsPeerProcessAccess.AllowCurrentPeer(peerSid, supervision: false);
+    }
     private static async Task ObserveClosedWorker(Task worker)
     {
         try { await worker.WaitAsync(TimeSpan.FromSeconds(3)); }
