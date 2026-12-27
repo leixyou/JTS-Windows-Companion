@@ -295,4 +295,73 @@ public sealed class InputAndCredentialTests
             () => "secure",
             now);
     }
+
+    [Fact]
+    public void ExecuteManualInput_DispatchesWithoutObservationLedgerValidatesFrameDimensionsAndTracksHeldInputs()
+    {
+        var ledger = new ObservationLedger();
+        var journal = new HeldInputJournal();
+        var backend = new RecordingInputBackend
+        {
+            VirtualScreen = new DesktopMonitorBounds(0, 0, 1920, 1080),
+        };
+        var injector = new WindowsInputInjector(ledger, journal, backend);
+        var monitor = new DesktopMonitorBounds(0, 0, 1920, 1080);
+
+        // Seed an unrelated AI observation and verify manualInput never consumes or mutates it.
+        var aiObs = Guid.NewGuid();
+        var gen = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        ledger.Record(aiObs, Guid.NewGuid(), gen, 1, monitor, now);
+
+        _ = injector.ExecuteManualInput(
+            DesktopEnvelope.ToBodyElement(new
+            {
+                kind = "pointerButton",
+                x = 1919,
+                y = 1079,
+                button = "left",
+                pressed = true,
+                frameWidth = 1920,
+                frameHeight = 1080,
+            }),
+            monitor);
+
+        Assert.Equal((65535, 65535), backend.LastNormalizedMove);
+        Assert.Contains(DesktopMouseButton.Left, journal.HeldMouseButtons);
+        Assert.Equal(1, ledger.Count);
+
+        // Mismatched frameWidth/frameHeight fails closed with SessionChanged so clicks never land on stale geometry.
+        var resizeEx = Assert.Throws<DesktopOperationException>(() =>
+            injector.ExecuteManualInput(
+                DesktopEnvelope.ToBodyElement(new
+                {
+                    kind = "click",
+                    x = 100,
+                    y = 100,
+                    frameWidth = 1280,
+                    frameHeight = 720,
+                }),
+                monitor));
+        Assert.Equal(DesktopErrorCodes.SessionChanged, resizeEx.ErrorCode);
+
+        // Partial frame dimension pair fails closed with RequestInvalid.
+        var partialEx = Assert.Throws<DesktopOperationException>(() =>
+            injector.ExecuteManualInput(
+                DesktopEnvelope.ToBodyElement(new
+                {
+                    kind = "pointerMove",
+                    x = 10,
+                    y = 10,
+                    frameWidth = 1920,
+                }),
+                monitor));
+        Assert.Equal(DesktopErrorCodes.RequestInvalid, partialEx.ErrorCode);
+
+        // Releasing all held inputs still clears buttons held via manualInput.
+        injector.ReleaseAllHeldInputs();
+        Assert.Empty(journal.HeldMouseButtons);
+        Assert.Contains("mouse:Left:up", backend.Events);
+        Assert.Equal(aiObs, ledger.Consume(aiObs, gen, 1, now).ObservationId);
+    }
 }

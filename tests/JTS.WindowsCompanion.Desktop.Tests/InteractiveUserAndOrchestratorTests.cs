@@ -4,6 +4,7 @@ using System.Text.Json;
 using JTS.WindowsCompanion.Automation;
 using JTS.WindowsCompanion.Desktop.Capture;
 using JTS.WindowsCompanion.Desktop.Encoding;
+using JTS.WindowsCompanion.Desktop.Input;
 using JTS.WindowsCompanion.Desktop.UserSession;
 using JTS.WindowsCompanion.Desktop.Wire;
 using JTS.WindowsCompanion.Files;
@@ -411,6 +412,70 @@ public sealed class InteractiveUserAndOrchestratorTests
         clientPipe.Close();
         await sessionTask;
 
+        Assert.Empty(orchestrator.HeldInputs.HeldMouseButtons);
+        Assert.Contains("mouse:Left:up", inputBackend.Events);
+    }
+
+    [Fact]
+    public async Task DesktopSessionOrchestrator_AdvertisesAndDispatchesManualInputWithoutTouchingObservationLedger()
+    {
+        var probe = new FakeDesktopProbe();
+        var inputBackend = new RecordingInputBackend
+        {
+            VirtualScreen = new DesktopMonitorBounds(0, 0, 320, 240),
+        };
+        using var capturer = new SyntheticScreenCapturer();
+        var jpegEncoder = new WicJpegSnapshotEncoder();
+        using var h264Encoder = new MediaFoundationH264Encoder();
+
+        await using var orchestrator = new DesktopSessionOrchestrator(
+            capturer,
+            jpegEncoder,
+            h264Encoder,
+            environmentProbe: probe,
+            inputBackend: inputBackend,
+            initialSessionId: 1);
+
+        var statusReply = await orchestrator.ProcessRequestAsync(
+            DesktopEnvelope.CreateRequest(Guid.NewGuid().ToString("D"), "status", Guid.NewGuid(), 0));
+        Assert.True(orchestrator.Channel.TryDequeueNext(out _));
+        Assert.True(statusReply.Body.GetProperty("state").GetProperty("capabilities").GetProperty("manualInput").GetBoolean());
+        var gen = statusReply.Generation;
+
+        // Valid generation dispatches manualInput directly without an observe round-trip and tracks held inputs.
+        var manualReply = await orchestrator.ProcessRequestAsync(
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "manualInput",
+                gen,
+                1,
+                new
+                {
+                    kind = "pointerButton",
+                    x = 160,
+                    y = 120,
+                    button = "left",
+                    pressed = true,
+                    frameWidth = 320,
+                    frameHeight = 240,
+                }));
+        Assert.True(orchestrator.Channel.TryDequeueNext(out _));
+        Assert.True(manualReply.Body.GetProperty("accepted").GetBoolean());
+        Assert.Equal(0, orchestrator.Observations.Count);
+        Assert.Contains(DesktopMouseButton.Left, orchestrator.HeldInputs.HeldMouseButtons);
+
+        // Stale generation is rejected with DESKTOP_SESSION_CHANGED.
+        var staleReply = await orchestrator.ProcessRequestAsync(
+            DesktopEnvelope.CreateRequest(
+                Guid.NewGuid().ToString("D"),
+                "manualInput",
+                Guid.NewGuid(),
+                1,
+                new { kind = "pointerMove", x = 10, y = 10 }));
+        Assert.True(orchestrator.Channel.TryDequeueNext(out _));
+        Assert.Equal(DesktopErrorCodes.SessionChanged, staleReply.Body.GetProperty("errorCode").GetString());
+
+        await orchestrator.DisconnectAsync();
         Assert.Empty(orchestrator.HeldInputs.HeldMouseButtons);
         Assert.Contains("mouse:Left:up", inputBackend.Events);
     }

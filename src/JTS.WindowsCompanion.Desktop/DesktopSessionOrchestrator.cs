@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using JTS.WindowsCompanion.Desktop.Capture;
@@ -308,6 +309,31 @@ public sealed class DesktopSessionOrchestrator : IAsyncDisposable, IDisposable
                             snap.Generation,
                             snap.SessionId,
                             actionResult);
+                        break;
+                    }
+
+                    case "manualInput":
+                    {
+                        var now = _clock();
+                        _streamController.RefreshLease(now);
+                        var snap = _desktopFollower.CurrentSnapshot;
+                        if (snap.Status == "unavailable")
+                        {
+                            throw new DesktopOperationException(DesktopErrorCodes.Unavailable, "Desktop output is currently unavailable.");
+                        }
+
+                        var selectedMonitor = snap.Monitors.FirstOrDefault(m =>
+                            string.Equals(m.Id, snap.SelectedMonitorId, StringComparison.Ordinal))
+                            ?? snap.Monitors.FirstOrDefault()
+                            ?? throw new DesktopOperationException(DesktopErrorCodes.Unavailable, "No active monitor bounds available.");
+
+                        var manualResult = _inputInjector.ExecuteManualInput(request.Body, selectedMonitor.Bounds);
+                        response = DesktopEnvelope.CreateResponse(
+                            request.Id,
+                            request.Operation,
+                            snap.Generation,
+                            snap.SessionId,
+                            manualResult);
                         break;
                     }
 
@@ -677,8 +703,29 @@ public sealed class DesktopSessionOrchestrator : IAsyncDisposable, IDisposable
                 {
                     while (!token.IsCancellationRequested && IsStreaming)
                     {
-                        _ = TryExecuteStreamTick();
-                        await Task.Delay(_streamController.FrameInterval, token).ConfigureAwait(false);
+                        var startedAt = Stopwatch.GetTimestamp();
+                        var produced = TryExecuteStreamTick();
+                        var interval = _streamController.FrameInterval;
+                        var elapsed = Stopwatch.GetElapsedTime(startedAt);
+                        var remaining = interval - elapsed;
+                        if (produced)
+                        {
+                            if (remaining >= TimeSpan.FromMilliseconds(1))
+                            {
+                                await Task.Delay(remaining, token).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await Task.Yield();
+                            }
+                        }
+                        else
+                        {
+                            var backoff = remaining > TimeSpan.FromMilliseconds(4)
+                                ? TimeSpan.FromMilliseconds(4)
+                                : TimeSpan.FromMilliseconds(1);
+                            await Task.Delay(backoff, token).ConfigureAwait(false);
+                        }
                     }
                 }
                 catch (OperationCanceledException)

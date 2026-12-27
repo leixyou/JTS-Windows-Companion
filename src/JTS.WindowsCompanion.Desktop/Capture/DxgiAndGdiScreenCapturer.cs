@@ -13,8 +13,11 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
     private readonly WindowsDesktopFollower? _desktopFollower;
     private readonly bool _preferDxgi;
 
+    private const long MonitorCacheTtlMs = 250;
+
     private string? _selectedMonitorId;
     private IReadOnlyList<DesktopMonitorDescriptor> _cachedMonitors = [];
+    private long _monitorsEnumeratedAtTick;
     private DxgiOutputDuplicator? _duplicator;
     private string? _duplicatorMonitorId;
     private bool _disposed;
@@ -47,6 +50,7 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
             _desktopFollower?.BindCurrentThreadToInputDesktop();
             var monitors = EnumerateMonitorsCore();
             _cachedMonitors = monitors;
+            _monitorsEnumeratedAtTick = Environment.TickCount64;
             if (_selectedMonitorId is not null && monitors.All(m => !string.Equals(m.Id, _selectedMonitorId, StringComparison.Ordinal)))
             {
                 _selectedMonitorId = (monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors.FirstOrDefault())?.Id;
@@ -73,6 +77,7 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
             ObjectDisposedException.ThrowIf(_disposed, this);
             var monitors = EnumerateMonitorsCore();
             _cachedMonitors = monitors;
+            _monitorsEnumeratedAtTick = Environment.TickCount64;
             var target = monitors.FirstOrDefault(m => string.Equals(m.Id, monitorId, StringComparison.Ordinal))
                 ?? throw new DesktopOperationException(DesktopErrorCodes.MonitorNotFound, $"Monitor '{monitorId}' is not connected.");
 
@@ -93,8 +98,16 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
             ObjectDisposedException.ThrowIf(_disposed, this);
             _desktopFollower?.BindCurrentThreadToInputDesktop();
 
-            var monitors = EnumerateMonitorsCore();
-            _cachedMonitors = monitors;
+            var monitors = _cachedMonitors.Count > 0
+                && Environment.TickCount64 - _monitorsEnumeratedAtTick < MonitorCacheTtlMs
+                ? _cachedMonitors
+                : EnumerateMonitorsCore();
+            if (!ReferenceEquals(monitors, _cachedMonitors))
+            {
+                _cachedMonitors = monitors;
+                _monitorsEnumeratedAtTick = Environment.TickCount64;
+            }
+
             var monitor = ResolveMonitor(monitors, _selectedMonitorId)
                 ?? throw new DesktopOperationException(DesktopErrorCodes.Unavailable, "No display monitors are available for capture.");
             _selectedMonitorId = monitor.Id;
@@ -109,6 +122,14 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
                 {
                     return dxgiFrame.EnsureEvenDimensions();
                 }
+
+                // Refresh monitor topology before GDI fallback in case DXGI failed due to a display mode switch.
+                monitors = EnumerateMonitorsCore();
+                _cachedMonitors = monitors;
+                _monitorsEnumeratedAtTick = Environment.TickCount64;
+                monitor = ResolveMonitor(monitors, _selectedMonitorId)
+                    ?? throw new DesktopOperationException(DesktopErrorCodes.Unavailable, "No display monitors are available for capture.");
+                _selectedMonitorId = monitor.Id;
             }
             else
             {
@@ -590,7 +611,7 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
                 return null;
             }
 
-            var timeoutMs = _lastPixels is null ? 60u : 8u;
+            var timeoutMs = _lastPixels is null ? 60u : 2u;
             var hr = DuplicationAcquireNextFrame(_duplication, timeoutMs, out _, out var desktopResource);
             if (hr == DxgiErrorWaitTimeout)
             {
@@ -600,12 +621,13 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
                     return null;
                 }
 
-                var cachedCopy = (byte[])_lastPixels.Clone();
+                // DesktopRawFrame.BgraPixels is treated as immutable by downstream encoders, so reusing
+                // the cached buffer avoids an 8 MiB LOH allocation and memcpy on every unchanged frame.
                 return new DesktopRawFrame(
                     monitor.Width,
                     monitor.Height,
                     monitor.Width * 4,
-                    cachedCopy,
+                    _lastPixels,
                     monitor.OriginX,
                     monitor.OriginY,
                     monitor.DpiX,
@@ -663,11 +685,27 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
 
                     var copyRows = Math.Min((int)srcDesc.Height, targetHeight);
                     var copyRowBytes = Math.Min((int)srcDesc.Width, targetWidth) * 4;
+                    var srcPitch = (int)mapped.RowPitch;
 
-                    for (var y = 0; y < copyRows; y++)
+                    fixed (byte* dstBase = pixels)
                     {
-                        var srcRow = IntPtr.Add(mapped.DataPointer, y * (int)mapped.RowPitch);
-                        Marshal.Copy(srcRow, pixels, y * targetStride, copyRowBytes);
+                        var srcBase = (byte*)mapped.DataPointer;
+                        if (srcPitch == targetStride && copyRowBytes == targetStride)
+                        {
+                            var totalBytes = (long)copyRows * targetStride;
+                            Buffer.MemoryCopy(srcBase, dstBase, pixels.Length, totalBytes);
+                        }
+                        else
+                        {
+                            for (var y = 0; y < copyRows; y++)
+                            {
+                                Buffer.MemoryCopy(
+                                    srcBase + ((long)y * srcPitch),
+                                    dstBase + ((long)y * targetStride),
+                                    targetStride,
+                                    copyRowBytes);
+                            }
+                        }
                     }
                 }
                 finally
@@ -677,7 +715,7 @@ public sealed class DxgiAndGdiScreenCapturer : IScreenCapturer
 
                 OverlaySystemCursorOnBgra(pixels, monitor.OriginX, monitor.OriginY, monitor.Width, monitor.Height);
                 ForceOpaqueAlpha(pixels);
-                _lastPixels = (byte[])pixels.Clone();
+                _lastPixels = pixels;
 
                 return new DesktopRawFrame(
                     monitor.Width,

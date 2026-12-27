@@ -93,7 +93,7 @@ public sealed class NamedPipeDesktopBrokerClient : IDesktopBrokerClient
 {
     public const string DefaultPipeName = "JTSCompanionDesktopBroker25";
     internal const int MaximumHandshakeFrameBytes = 16 * 1024;
-    internal const int StreamBufferBytes = 16 * 1024;
+    internal const int StreamBufferBytes = 64 * 1024;
 
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;

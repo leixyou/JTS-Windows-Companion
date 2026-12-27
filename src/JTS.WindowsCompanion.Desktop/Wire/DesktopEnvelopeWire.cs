@@ -47,7 +47,7 @@ public static class DesktopEnvelopeWire
     public static byte[] EncodeJson(DesktopEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        ValidateEnvelope(envelope, out _);
+        ValidateEnvelope(envelope);
 
         var buffer = new ArrayBufferWriter<byte>(512);
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
@@ -195,15 +195,15 @@ public static class DesktopEnvelopeWire
             payloadBase64: payloadBase64,
             version: version);
 
-        ValidateEnvelope(envelope, out _);
+        ValidateEnvelope(envelope);
         return envelope;
     }
 
     public static byte[] DecodePayloadBytes(DesktopEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        ValidateEnvelope(envelope, out var decodedPayload);
-        return decodedPayload ?? [];
+        ValidateEnvelope(envelope);
+        return envelope.PayloadBase64 is null ? [] : Convert.FromBase64String(envelope.PayloadBase64);
     }
 
     public static async ValueTask<DesktopEnvelope?> ReadAsync(Stream stream, CancellationToken cancellationToken)
@@ -293,10 +293,8 @@ public static class DesktopEnvelopeWire
         return Guid.TryParseExact(text, "D", out uuid);
     }
 
-    private static void ValidateEnvelope(DesktopEnvelope envelope, out byte[]? decodedPayload)
+    private static void ValidateEnvelope(DesktopEnvelope envelope)
     {
-        decodedPayload = null;
-
         if (envelope.Version != DesktopEnvelope.CurrentVersion)
         {
             throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Unsupported desktop envelope version.");
@@ -351,7 +349,7 @@ public static class DesktopEnvelopeWire
                 throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "payloadBase64 is permitted only when kind is 'frame'.");
             }
 
-            decodedPayload = DecodeCanonicalBase64(envelope.PayloadBase64);
+            ValidateCanonicalBase64(envelope.PayloadBase64);
         }
         else if (envelope.Kind == "frame")
         {
@@ -359,54 +357,60 @@ public static class DesktopEnvelopeWire
         }
     }
 
-    private static byte[] DecodeCanonicalBase64(string text)
+    private static void ValidateCanonicalBase64(string text)
     {
         if (text.Length == 0 || (text.Length & 3) != 0 || text.Length > MaximumPayloadBase64Length)
         {
             throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 length is invalid.");
         }
 
-        for (var i = 0; i < text.Length; i++)
+        var paddingCount = 0;
+        if (text[^1] == '=')
         {
-            var ch = text[i];
-            var isAlphabet = (ch is >= 'A' and <= 'Z')
-                || (ch is >= 'a' and <= 'z')
-                || (ch is >= '0' and <= '9')
-                || ch == '+'
-                || ch == '/';
-            if (!isAlphabet)
+            paddingCount = text[^2] == '=' ? 2 : 1;
+        }
+
+        var dataLength = text.Length - paddingCount;
+        for (var i = 0; i < dataLength; i++)
+        {
+            if (Base64CharValue(text[i]) < 0)
             {
-                var isValidPadding = ch == '='
-                    && (i == text.Length - 1 || (i == text.Length - 2 && text[^1] == '='));
-                if (!isValidPadding)
-                {
-                    throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 contains non-canonical characters.");
-                }
+                throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 contains non-canonical characters.");
             }
         }
 
-        byte[] decoded;
-        try
-        {
-            decoded = Convert.FromBase64String(text);
-        }
-        catch (FormatException ex)
-        {
-            throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 is malformed.", ex);
-        }
-
-        if (decoded.Length is <= 0 or > MaximumDecodedPayloadBytes)
+        var decodedLength = (text.Length >> 2) * 3 - paddingCount;
+        if (decodedLength is <= 0 or > MaximumDecodedPayloadBytes)
         {
             throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Decoded frame payload must be 1..6,291,456 bytes.");
         }
 
-        if (!string.Equals(Convert.ToBase64String(decoded), text, StringComparison.Ordinal))
+        // Canonical RFC 4648 padded Base64 requires unused trailing bits before '=' / '==' to be zero.
+        if (paddingCount == 2)
         {
-            throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 must be canonical standard padded Base64.");
+            if ((Base64CharValue(text[^3]) & 0x0F) != 0)
+            {
+                throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 must be canonical standard padded Base64.");
+            }
         }
-
-        return decoded;
+        else if (paddingCount == 1)
+        {
+            if ((Base64CharValue(text[^2]) & 0x03) != 0)
+            {
+                throw new DesktopProtocolException(DesktopErrorCodes.FrameInvalid, "Frame payloadBase64 must be canonical standard padded Base64.");
+            }
+        }
     }
+
+    private static int Base64CharValue(char ch) => ch switch
+    {
+        >= 'A' and <= 'Z' => ch - 'A',
+        >= 'a' and <= 'z' => ch - 'a' + 26,
+        >= '0' and <= '9' => ch - '0' + 52,
+        '+' => 62,
+        '/' => 63,
+        _ => -1,
+    };
 
     private static bool IsValidOperationName(string operation)
     {

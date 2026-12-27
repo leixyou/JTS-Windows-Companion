@@ -102,6 +102,34 @@ public sealed class WindowsInputInjector
         var observationId = ReadRequiredUuid(body, "observationID");
         var observed = _observations.Consume(observationId, currentGeneration, currentSessionId, now);
 
+        return ExecuteActionBody(body, observed.MonitorBounds);
+    }
+
+    /// <summary>
+    /// Executes direct human viewport input against the active monitor bounds without requiring or
+    /// modifying an AI single-use ObservationLedger entry, while still enforcing generation binding,
+    /// optional frame-dimension matching, coordinate bounds, and HeldInputJournal tracking.
+    /// </summary>
+    public object ExecuteManualInput(
+        JsonElement body,
+        DesktopMonitorBounds currentMonitorBounds)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            throw new DesktopOperationException(DesktopErrorCodes.RequestInvalid, "Manual input body must be a JSON object.");
+        }
+
+        if (currentMonitorBounds.Width <= 0 || currentMonitorBounds.Height <= 0)
+        {
+            throw new DesktopOperationException(DesktopErrorCodes.Unavailable, "Active monitor bounds are unavailable.");
+        }
+
+        ValidateOptionalFrameDimensions(body, currentMonitorBounds);
+        return ExecuteActionBody(body, currentMonitorBounds);
+    }
+
+    private object ExecuteActionBody(JsonElement body, DesktopMonitorBounds monitorBounds)
+    {
         var kind = ReadRequiredString(body, "kind", maxLength: 32);
         _backend.BindToInputDesktop();
 
@@ -110,7 +138,7 @@ public sealed class WindowsInputInjector
             case "pointerMove":
             {
                 var (x, y) = ReadRequiredPoint(body);
-                MovePointer(x, y, observed.MonitorBounds);
+                MovePointer(x, y, monitorBounds);
                 break;
             }
 
@@ -118,7 +146,7 @@ public sealed class WindowsInputInjector
             {
                 if (TryReadOptionalPoint(body, out var x, out var y))
                 {
-                    MovePointer(x, y, observed.MonitorBounds);
+                    MovePointer(x, y, monitorBounds);
                 }
 
                 var button = ReadMouseButton(body);
@@ -130,7 +158,7 @@ public sealed class WindowsInputInjector
             {
                 if (TryReadOptionalPoint(body, out var x, out var y))
                 {
-                    MovePointer(x, y, observed.MonitorBounds);
+                    MovePointer(x, y, monitorBounds);
                 }
 
                 var button = ReadMouseButton(body);
@@ -143,7 +171,7 @@ public sealed class WindowsInputInjector
             {
                 if (TryReadOptionalPoint(body, out var x, out var y))
                 {
-                    MovePointer(x, y, observed.MonitorBounds);
+                    MovePointer(x, y, monitorBounds);
                 }
 
                 var button = ReadMouseButton(body);
@@ -157,7 +185,7 @@ public sealed class WindowsInputInjector
             {
                 if (TryReadOptionalPoint(body, out var x, out var y))
                 {
-                    MovePointer(x, y, observed.MonitorBounds);
+                    MovePointer(x, y, monitorBounds);
                 }
 
                 var delta = ReadOptionalInt32(body, "delta") ?? 0;
@@ -226,6 +254,37 @@ public sealed class WindowsInputInjector
         }
 
         return new { accepted = true };
+    }
+
+    private static void ValidateOptionalFrameDimensions(JsonElement body, DesktopMonitorBounds monitorBounds)
+    {
+        var hasWidth = body.TryGetProperty("frameWidth", out var widthProp) && widthProp.ValueKind != JsonValueKind.Null;
+        var hasHeight = body.TryGetProperty("frameHeight", out var heightProp) && heightProp.ValueKind != JsonValueKind.Null;
+        if (!hasWidth && !hasHeight)
+        {
+            return;
+        }
+
+        if (!hasWidth || !hasHeight
+            || !TryGetExactInt32(widthProp, out var frameWidth)
+            || !TryGetExactInt32(heightProp, out var frameHeight)
+            || frameWidth <= 0
+            || frameHeight <= 0)
+        {
+            throw new DesktopOperationException(
+                DesktopErrorCodes.RequestInvalid,
+                "Both positive integer 'frameWidth' and 'frameHeight' must be supplied together.");
+        }
+
+        var (expectedWidth, expectedHeight) = DesktopMonitorDescriptor.NormalizeEvenDimensions(
+            monitorBounds.Width,
+            monitorBounds.Height);
+        if (frameWidth != expectedWidth || frameHeight != expectedHeight)
+        {
+            throw new DesktopOperationException(
+                DesktopErrorCodes.SessionChanged,
+                "Manual input frame dimensions do not match the active monitor.");
+        }
     }
 
     public object FillCredential(

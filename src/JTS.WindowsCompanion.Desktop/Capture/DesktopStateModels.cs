@@ -158,6 +158,7 @@ public sealed record DesktopCapabilitiesInfo(
     [property: JsonPropertyName("h264")] bool H264 = true,
     [property: JsonPropertyName("jpeg")] bool Jpeg = true,
     [property: JsonPropertyName("input")] bool Input = true,
+    [property: JsonPropertyName("manualInput")] bool ManualInput = true,
     [property: JsonPropertyName("fillCredential")] bool FillCredential = true,
     [property: JsonPropertyName("uia")] bool Uia = true,
     [property: JsonPropertyName("command")] bool Command = true,

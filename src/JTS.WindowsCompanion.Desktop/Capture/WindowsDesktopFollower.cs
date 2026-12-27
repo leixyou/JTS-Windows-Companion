@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using JTS.WindowsCompanion.Desktop.Wire;
@@ -347,6 +348,9 @@ public sealed class Win32DesktopEnvironmentProbe : IDesktopEnvironmentProbe
 
     private static readonly IntPtr WtsCurrentServerHandle = IntPtr.Zero;
     private const int WtsUserName = 5;
+    private const long SessionMetadataCacheTtlMs = 250;
+
+    private readonly ConcurrentDictionary<int, (long SampledTickMs, bool HasUser, bool IsUacActive)> _sessionMetadataCache = new();
 
     public int GetActiveConsoleSessionId()
     {
@@ -409,8 +413,7 @@ public sealed class Win32DesktopEnvironmentProbe : IDesktopEnvironmentProbe
     public DesktopEnvironmentSample ProbeInputDesktop(int sessionId, bool bindCallingThread)
     {
         var currentProcessSessionId = Process.GetCurrentProcess().SessionId;
-        var hasUser = SessionHasLoggedOnUser(sessionId);
-        var isUacActive = IsConsentProcessActiveInSession(sessionId);
+        var (hasUser, isUacActive) = GetSessionMetadataCached(sessionId);
 
         if (sessionId != currentProcessSessionId)
         {
@@ -478,6 +481,21 @@ public sealed class Win32DesktopEnvironmentProbe : IDesktopEnvironmentProbe
         {
             _ = CloseDesktop(desktopHandle);
         }
+    }
+
+    private (bool HasUser, bool IsUacActive) GetSessionMetadataCached(int sessionId)
+    {
+        var nowTick = Environment.TickCount64;
+        if (_sessionMetadataCache.TryGetValue(sessionId, out var cached)
+            && nowTick - cached.SampledTickMs < SessionMetadataCacheTtlMs)
+        {
+            return (cached.HasUser, cached.IsUacActive);
+        }
+
+        var hasUser = SessionHasLoggedOnUser(sessionId);
+        var isUacActive = IsConsentProcessActiveInSession(sessionId);
+        _sessionMetadataCache[sessionId] = (nowTick, hasUser, isUacActive);
+        return (hasUser, isUacActive);
     }
 
     private static string? ReadDesktopName(IntPtr desktopHandle)
