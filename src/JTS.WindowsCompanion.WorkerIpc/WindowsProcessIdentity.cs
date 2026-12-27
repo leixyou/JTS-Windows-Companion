@@ -57,8 +57,7 @@ internal sealed class VerifiedWindowsProcess : IDisposable
                 WindowsIpcNative.Require(WindowsIpcNative.GetTokenInformation(token, 1, buffer, length, out _));
                 var sid = new SecurityIdentifier(Marshal.ReadIntPtr(buffer)).Value;
                 ValidateSid(sid);
-                WindowsIpcNative.Require(WindowsIpcNative.GetTokenInformation(token, 20, buffer, length, out _));
-                if (Marshal.ReadInt32(buffer) != 0)
+                if (ReadTokenInt32(token, 20) != 0)
                     WindowsIpcNative.Require(IsUnprivilegedMediumServiceToken(token)); // Reject elevated tokens; allow lowered S-1-5-6 service token.
                 return sid;
             }
@@ -69,14 +68,10 @@ internal sealed class VerifiedWindowsProcess : IDisposable
     private static readonly HashSet<string> PrivilegedGroups = new(StringComparer.Ordinal)
     { "S-1-5-32-544", "S-1-5-32-547", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551" };
 
-    private static bool IsUnprivilegedMediumServiceToken(SafeAccessTokenHandle token)
+    internal static bool IsUnprivilegedMediumServiceToken(SafeAccessTokenHandle token)
     {
-        var elevationTypeBuf = ReadTokenBuffer(token, 18);
-        try
-        {
-            if (Marshal.ReadInt32(elevationTypeBuf) != 1) return false;
-        }
-        finally { Marshal.FreeHGlobal(elevationTypeBuf); }
+        if (ReadTokenInt32(token, 18) != 1)
+            return false;
 
         var integrityBuf = ReadTokenBuffer(token, 25);
         try
@@ -101,6 +96,18 @@ internal sealed class VerifiedWindowsProcess : IDisposable
             return hasService;
         }
         finally { Marshal.FreeHGlobal(groupsBuf); }
+    }
+
+    internal static int ReadTokenInt32(SafeAccessTokenHandle token, int infoClass)
+    {
+        var buffer = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            WindowsIpcNative.Require(WindowsIpcNative.GetTokenInformation(token, infoClass, buffer, sizeof(int), out var returned)
+                && returned == sizeof(int));
+            return Marshal.ReadInt32(buffer);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     private static IntPtr ReadTokenBuffer(SafeAccessTokenHandle token, int infoClass) => ReadTokenBuffer(token, infoClass, out _);
