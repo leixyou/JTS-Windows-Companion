@@ -369,6 +369,10 @@ public sealed class InteractiveUserOperationsHost : IDesktopUserOperationsDispat
         {
             throw new DesktopOperationException("UIA_PATTERN_UNSUPPORTED", ex.Message, ex);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException and (System.Runtime.InteropServices.COMException or SystemException))
+        {
+            throw new DesktopOperationException(DesktopErrorCodes.UiaElementNotFound, ex.Message, ex);
+        }
     }
 
     private async ValueTask<object> HandleCommandAsync(

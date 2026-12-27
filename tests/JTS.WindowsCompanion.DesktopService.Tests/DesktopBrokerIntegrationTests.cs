@@ -507,10 +507,55 @@ public sealed class DesktopBrokerIntegrationTests
             Assert.True(bindReply.Body.GetProperty("bound").GetBoolean());
             Assert.Equal(CurrentUserSid, bindReply.Body.GetProperty("userSID").GetString());
 
+            // Execute a real user.command (PowerShell) and verify $env:USERNAME / $env:COMPUTERNAME survive environment scrubbing.
+            var commandReply = await SendAndReceiveAsync(
+                pipeServer,
+                DesktopEnvelope.CreateRequest(
+                    Guid.NewGuid().ToString("D"),
+                    "user.command",
+                    gen,
+                    currentSessionId,
+                    new { script = "Write-Output \"LIVE-USER-OK:$($env:USERNAME):$($env:COMPUTERNAME)\"" }),
+                cts.Token);
+            Assert.Equal("interactive-user", commandReply.Body.GetProperty("executionIdentity").GetString());
+            Assert.Equal(0, commandReply.Body.GetProperty("result").GetProperty("exitCode").GetInt32());
+            Assert.Contains(
+                $"LIVE-USER-OK:{Environment.UserName}:{Environment.MachineName}",
+                commandReply.Body.GetProperty("result").GetProperty("standardOutput").GetString(),
+                StringComparison.OrdinalIgnoreCase);
+
+            // Execute a real user.uia desktop snapshot and verify exact declared nodeCount parity with Mac WindowsUIAResult.swift.
+            var uiaReply = await SendAndReceiveAsync(
+                pipeServer,
+                DesktopEnvelope.CreateRequest(
+                    Guid.NewGuid().ToString("D"),
+                    "user.uia",
+                    gen,
+                    currentSessionId,
+                    new { method = "snapshot", maximumDepth = 2, maximumNodes = 64 }),
+                cts.Token);
+            Assert.Equal("interactive-user", uiaReply.Body.GetProperty("executionIdentity").GetString());
+            Assert.True(DesktopEnvelopeWire.TryParseLowercaseUuid(uiaReply.Body.GetProperty("observationID").GetString(), out _));
+            var uiaResult = uiaReply.Body.GetProperty("result");
+            var declaredNodes = uiaResult.GetProperty("nodeCount").GetInt32();
+            Assert.InRange(declaredNodes, 1, 64);
+            Assert.Equal(CountUiaJsonNodes(uiaResult.GetProperty("root")), declaredNodes);
+
             // Closing the KILL_ON_JOB_CLOSE job handle immediately terminates the child process in kernel.
             job.Dispose();
             await child.WaitForExitAsync(cts.Token);
             Assert.True(child.HasExited);
+
+            static int CountUiaJsonNodes(JsonElement node)
+            {
+                var count = 1;
+                foreach (var childElement in node.GetProperty("children").EnumerateArray())
+                {
+                    count += CountUiaJsonNodes(childElement);
+                }
+
+                return count;
+            }
         }
         finally
         {

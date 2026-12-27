@@ -59,6 +59,15 @@ public sealed class WindowsWorkerJobExecutor : IJobExecutor
 [SupportedOSPlatform("windows")]
 public static class WindowsWorkerEndpoint
 {
+    public static void PrepareServiceSupervision(WorkerLaunchDescriptor trustedLaunch)
+    {
+        using var self = new VerifiedWindowsProcess((uint)Environment.ProcessId, 0);
+        if (self.Identity.AccountSid != trustedLaunch.WorkerSid || self.Identity.AccountSid == trustedLaunch.Authority.AccountSid)
+            throw new WorkerIpcException();
+        using var authority = new VerifiedWindowsProcess(trustedLaunch.Authority.ProcessId, 0, trustedLaunch.Authority);
+        WindowsPeerProcessAccess.AllowCurrentPeer(trustedLaunch.Authority.AccountSid, supervision: true);
+    }
+
     public static async Task RunOnceAsync(WorkerLaunchDescriptor trustedLaunch, IJobExecutor executor, CancellationToken token = default)
     {
         using var self = new VerifiedWindowsProcess((uint)Environment.ProcessId, 0);

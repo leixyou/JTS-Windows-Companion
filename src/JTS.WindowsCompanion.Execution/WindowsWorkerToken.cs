@@ -90,8 +90,15 @@ internal static class WindowsWorkerToken
         return !isUnprivilegedServiceToken;
     }
 
+    private const string MediumMandatoryObjectLabelSddl = "S:(ML;;NWNR;;;ME)";
+
     private static void LowerToMedium(SafeAccessTokenHandle token)
     {
+        // SCM spawns service processes with System-integrity (S-1-16-16384) EPROCESS and TOKEN mandatory labels (NWNR).
+        // Lower both kernel objects' LABEL_SECURITY_INFORMATION to Medium (S-1-16-8192) BEFORE lowering the primary token
+        // integrity level so post-reduction self-DACL updates and Medium-to-Medium peer supervision are permitted by MIC.
+        RelabelCurrentProcessAndTokenObjects(MediumMandatoryObjectLabelSddl);
+
         var sid = new SecurityIdentifier("S-1-16-8192");
         var bytes = new byte[sid.BinaryLength]; sid.GetBinaryForm(bytes, 0);
         var header = Marshal.SizeOf<WindowsNative.MandatoryLabel>();
@@ -101,6 +108,53 @@ internal static class WindowsWorkerToken
         Marshal.Copy(bytes, 0, label.Sid, bytes.Length);
         // TokenIntegrityLevel changes only the primary token label, never groups/privileges/owner or a peer ACL.
         WindowsNative.Require(WindowsNative.SetTokenInformation(token, 25, buffer.Pointer, buffer.Size));
+    }
+
+    internal static void RelabelCurrentProcessAndTokenObjects(string mandatoryLabelSddl)
+    {
+        const uint WriteOwner = 0x00080000u;
+        const uint TokenQuery = 0x0008u;
+        const int SeKernelObject = 6;
+        const uint LabelSecurityInformation = 0x00000010u;
+
+        WindowsNative.Require(WindowsNative.ConvertSecurityDescriptor(mandatoryLabelSddl, 1, out var descriptor, out _));
+        try
+        {
+            WindowsNative.Require(WindowsNative.GetSecurityDescriptorSacl(descriptor, out var saclPresent, out var sacl, out _)
+                && saclPresent
+                && sacl != IntPtr.Zero);
+
+            using (var currentProcess = WindowsNative.OpenProcess(WriteOwner, false, WindowsNative.GetCurrentProcessId()))
+            {
+                WindowsNative.Require(!currentProcess.IsInvalid);
+                WindowsNative.Require(WindowsNative.SetSecurityInfo(
+                    currentProcess,
+                    SeKernelObject,
+                    LabelSecurityInformation,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    sacl) == 0);
+            }
+
+            WindowsNative.Require(WindowsNative.OpenProcessToken(WindowsNative.GetCurrentProcess(), WriteOwner | TokenQuery, out var tokenForLabel));
+            using (tokenForLabel)
+            {
+                WindowsNative.Require(WindowsNative.SetSecurityInfo(
+                    tokenForLabel,
+                    SeKernelObject,
+                    LabelSecurityInformation,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    sacl) == 0);
+            }
+        }
+        finally
+        {
+            if (descriptor != IntPtr.Zero)
+                WindowsNative.LocalFree(descriptor);
+        }
     }
 
     private static TokenBuffer Read(SafeAccessTokenHandle token, int infoClass)

@@ -42,7 +42,13 @@ public sealed class WindowsUiAutomationService : IUiAutomationService
             for (var index = 0; index < matches.Count && result.Count < maximumResults; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                result.Add(ToElement(matches[index], []));
+                try
+                {
+                    result.Add(ToElement(matches[index], []));
+                }
+                catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+                {
+                }
             }
 
             return (IReadOnlyList<UiaElement>)result;
@@ -179,40 +185,96 @@ public sealed class WindowsUiAutomationService : IUiAutomationService
 
     private static UiaSnapshot BuildSnapshot(int maximumDepth, int maximumNodes, CancellationToken cancellationToken)
     {
-        var count = 0;
+        var remainingBudget = maximumNodes;
         var truncated = false;
-        UiaElement Visit(AutomationElement element, int depth)
+
+        UiaElement? TryVisit(AutomationElement element, int depth)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            count++;
-            var children = new List<UiaElement>();
-            if (depth < maximumDepth && count < maximumNodes)
+            if (remainingBudget <= 0)
             {
-                var child = TreeWalker.ControlViewWalker.GetFirstChild(element);
-                while (child is not null && count < maximumNodes)
+                truncated = true;
+                return null;
+            }
+
+            UiaElement leaf;
+            try
+            {
+                leaf = ToElement(element, []);
+            }
+            catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+            {
+                return null;
+            }
+
+            remainingBudget--;
+            var children = new List<UiaElement>();
+            if (depth < maximumDepth && remainingBudget > 0)
+            {
+                AutomationElement? child = null;
+                try
                 {
+                    child = TreeWalker.ControlViewWalker.GetFirstChild(element);
+                }
+                catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+                {
+                    child = null;
+                }
+
+                while (child is not null && remainingBudget > 0)
+                {
+                    var visited = TryVisit(child, depth + 1);
+                    if (visited is not null)
+                    {
+                        children.Add(visited);
+                    }
+
                     try
                     {
-                        children.Add(Visit(child, depth + 1));
                         child = TreeWalker.ControlViewWalker.GetNextSibling(child);
                     }
-                    catch (ElementNotAvailableException)
+                    catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
                     {
                         child = null;
                     }
                 }
 
-                truncated |= child is not null;
+                if (child is not null)
+                {
+                    truncated = true;
+                }
             }
             else
             {
-                truncated = true;
+                try
+                {
+                    if (TreeWalker.ControlViewWalker.GetFirstChild(element) is not null)
+                    {
+                        truncated = true;
+                    }
+                }
+                catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+                {
+                }
             }
 
-            return ToElement(element, children);
+            return leaf with { Children = children };
         }
 
-        return new UiaSnapshot(Visit(AutomationElement.RootElement, 0), truncated, count);
+        var root = TryVisit(AutomationElement.RootElement, 0)
+            ?? new UiaElement("0", null, "Desktop", "Pane", 0, true, false, new UiaBounds(0, 0, 0, 0), []);
+        return new UiaSnapshot(root, truncated, CountNodes(root));
+    }
+
+    private static int CountNodes(UiaElement element)
+    {
+        var total = 1;
+        foreach (var child in element.Children)
+        {
+            total += CountNodes(child);
+        }
+
+        return total;
     }
 
     private static ValueTask RunPatternAsync<TPattern>(
@@ -329,12 +391,15 @@ public sealed class WindowsUiAutomationService : IUiAutomationService
     {
         var current = element.Current;
         var bounds = current.BoundingRectangle;
+        var runtimeIds = element.GetRuntimeId();
+        var runtimeId = runtimeIds is { Length: > 0 } ? string.Join(".", runtimeIds) : "0";
+        var controlType = current.ControlType?.ProgrammaticName?.Replace("ControlType.", string.Empty, StringComparison.Ordinal);
         return new UiaElement(
-            string.Join(".", element.GetRuntimeId()),
+            string.IsNullOrWhiteSpace(runtimeId) ? "0" : runtimeId,
             EmptyToNull(current.AutomationId),
             EmptyToNull(current.Name),
-            current.ControlType.ProgrammaticName.Replace("ControlType.", string.Empty, StringComparison.Ordinal),
-            current.ProcessId,
+            string.IsNullOrWhiteSpace(controlType) ? "Custom" : controlType,
+            Math.Max(0, current.ProcessId),
             current.IsEnabled,
             current.IsOffscreen,
             UiAutomationBounds.FromProvider(bounds.X, bounds.Y, bounds.Width, bounds.Height),

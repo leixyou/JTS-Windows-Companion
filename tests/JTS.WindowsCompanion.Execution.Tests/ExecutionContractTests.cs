@@ -85,15 +85,73 @@ public sealed class ExecutionContractTests
     [Fact]
     public void LaunchEnvironmentIsAnExactAllowlistWithNoParentSecretOrSearchPathInheritance()
     {
-        var block = PowerShellLaunchPlan.EnvironmentBlock(@"C:\Windows\System32", @"C:\Windows", @"C:\Users\Worker", @"C:\Users\Worker\AppData\Local");
+        var block = PowerShellLaunchPlan.EnvironmentBlock(
+            @"C:\Windows\System32",
+            @"C:\Windows",
+            @"C:\Users\Worker",
+            @"C:\Users\Worker\AppData\Local",
+            computerName: "WIN11-HOST",
+            userName: "JTS25W_test");
         Assert.EndsWith("\0\0", block);
         var fields = block.TrimEnd('\0').Split('\0').Select(v => v.Split('=', 2)).ToDictionary(v => v[0], v => v[1]);
-        Assert.Equal(10, fields.Count);
+        Assert.Equal(14, fields.Count);
         Assert.Equal(@"C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0", fields["PATH"]);
+        Assert.Equal(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC", fields["PATHEXT"]);
         Assert.Equal(@"C:\Windows\System32\cmd.exe", fields["COMSPEC"]);
         Assert.Equal(@"C:\Windows\System32\WindowsPowerShell\v1.0\Modules", fields["PSModulePath"]);
+        Assert.Equal("WIN11-HOST", fields["COMPUTERNAME"]);
+        Assert.Equal("JTS25W_test", fields["USERNAME"]);
+        Assert.Equal(@"C:\Users\Worker\AppData\Roaming", fields["APPDATA"]);
         Assert.False(fields.ContainsKey("COR_ENABLE_PROFILING"));
         Assert.Throws<InvalidOperationException>(() => PowerShellLaunchPlan.EnvironmentBlock(@"C:\Windows\System32", @"C:\Windows", @"\\server\profile", @"C:\Temp"));
+        Assert.Throws<InvalidOperationException>(() => PowerShellLaunchPlan.EnvironmentBlock(@"C:\Windows\System32", @"C:\Windows", @"C:\Users\Worker", @"C:\Users\Worker\AppData\Local", computerName: "BAD=HOST"));
+        Assert.Throws<InvalidOperationException>(() => PowerShellLaunchPlan.EnvironmentBlock(@"C:\Windows\System32", @"C:\Windows", @"C:\Users\Worker", @"C:\Users\Worker\AppData\Local", userName: "bad\0user"));
+    }
+
+    [Fact]
+    public void WorkerExecutionDirectories_RejectsSystemProfileAndUsesProvisionedWorkerProfileOrSharedFallback()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var tempRoot = Directory.CreateTempSubdirectory("jts-worker-dirs-");
+        try
+        {
+            var fakeProgramData = Path.Combine(tempRoot.FullName, "ProgramData");
+            var companionRoot = Path.Combine(fakeProgramData, "JTS Terminal", "Companion25");
+            var sharedDir = Directory.CreateDirectory(Path.Combine(companionRoot, "shared")).FullName;
+            var fakeWindows = Path.Combine(tempRoot.FullName, "Windows");
+            var systemProfile = Directory.CreateDirectory(Path.Combine(fakeWindows, "system32", "config", "systemprofile")).FullName;
+            var systemLocalAppData = Directory.CreateDirectory(Path.Combine(systemProfile, "AppData", "Local")).FullName;
+
+            // 1. When UserProfile is empty or under Windows\system32\config\systemprofile and worker-profile does not exist yet,
+            //    falls back to shared\.worker-profile with created writable Temp & Roaming directories.
+            var (fallbackProfile, fallbackLocal) = WorkerExecutionDirectories.Resolve(
+                systemProfile,
+                systemLocalAppData,
+                fakeWindows,
+                fakeProgramData);
+            Assert.Equal(Path.Combine(sharedDir, ".worker-profile"), fallbackProfile);
+            Assert.Equal(Path.Combine(sharedDir, ".worker-profile", "AppData", "Local"), fallbackLocal);
+            Assert.True(Directory.Exists(Path.Combine(fallbackLocal, "Temp")));
+            Assert.True(Directory.Exists(Path.Combine(fallbackProfile, "AppData", "Roaming")));
+
+            // 2. When dedicated Companion25\worker-profile exists, it is preferred over shared\.worker-profile.
+            var workerProfileDir = Directory.CreateDirectory(Path.Combine(companionRoot, "worker-profile")).FullName;
+            var (dedicatedProfile, dedicatedLocal) = WorkerExecutionDirectories.Resolve(
+                string.Empty,
+                string.Empty,
+                fakeWindows,
+                fakeProgramData);
+            Assert.Equal(workerProfileDir, dedicatedProfile);
+            Assert.Equal(Path.Combine(workerProfileDir, "AppData", "Local"), dedicatedLocal);
+            Assert.True(Directory.Exists(Path.Combine(dedicatedLocal, "Temp")));
+            Assert.True(Directory.Exists(Path.Combine(dedicatedProfile, "AppData", "Roaming")));
+        }
+        finally
+        {
+            tempRoot.Delete(recursive: true);
+        }
     }
     [Fact]
     public void AccountPolicyRejectsWrongSidAdminDenyOnlyGroupsAndDangerousDisabledPrivileges()

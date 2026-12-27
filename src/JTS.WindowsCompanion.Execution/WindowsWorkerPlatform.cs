@@ -15,16 +15,20 @@ internal sealed class WindowsWorkerPlatform(string expectedSid) : IWorkerExecuti
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10) || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();
         WindowsWorkerToken.Verify(WindowsNative.GetCurrentProcess(), expectedSid);
-        workingDirectory = WorkerWorkingDirectory.Resolve(workingDirectory, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        var commonData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        workingDirectory = WorkerWorkingDirectory.Resolve(workingDirectory, commonData);
         if (!PowerShellRequest.IsLocalDirectory(workingDirectory) || !Directory.Exists(workingDirectory))
             throw new InvalidOperationException("WORKER_DIRECTORY_REJECTED");
         var system = Environment.SystemDirectory;
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var application = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
         if (!File.Exists(application)) throw new InvalidOperationException("WORKER_POWERSHELL_UNAVAILABLE");
-        var environment = PowerShellLaunchPlan.EnvironmentBlock(system, windows,
+        var (profileDirectory, localAppDataDirectory) = WorkerExecutionDirectories.Resolve(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            windows,
+            commonData);
+        var environment = PowerShellLaunchPlan.EnvironmentBlock(system, windows, profileDirectory, localAppDataDirectory);
         var process = new WindowsWorkerProcess();
         try
         {
@@ -36,6 +40,118 @@ internal sealed class WindowsWorkerPlatform(string expectedSid) : IWorkerExecuti
             try { process.TerminateAndDrainAsync().GetAwaiter().GetResult(); }
             finally { process.Dispose(); }
             throw;
+        }
+    }
+}
+
+internal static class WorkerExecutionDirectories
+{
+    internal static (string ProfileDirectory, string LocalAppDataDirectory) Resolve(
+        string? userProfile,
+        string? localAppData,
+        string windowsDirectory,
+        string commonData)
+    {
+        if (TryPrepareCandidate(userProfile, localAppData, windowsDirectory, allowCreateProfileRoot: false, out var resolved))
+            return resolved;
+
+        if (PowerShellRequest.IsLocalDirectory(commonData))
+        {
+            var dedicatedWorkerProfile = Path.Combine(commonData, "JTS Terminal", "Companion25", "worker-profile");
+            if (Directory.Exists(dedicatedWorkerProfile)
+                && TryPrepareCandidate(
+                    dedicatedWorkerProfile,
+                    Path.Combine(dedicatedWorkerProfile, "AppData", "Local"),
+                    windowsDirectory,
+                    allowCreateProfileRoot: false,
+                    out resolved))
+            {
+                return resolved;
+            }
+
+            var sharedRoot = Path.Combine(commonData, "JTS Terminal", "Companion25", "shared");
+            if (Directory.Exists(sharedRoot))
+            {
+                var fallbackProfile = Path.Combine(sharedRoot, ".worker-profile");
+                if (TryPrepareCandidate(
+                    fallbackProfile,
+                    Path.Combine(fallbackProfile, "AppData", "Local"),
+                    windowsDirectory,
+                    allowCreateProfileRoot: true,
+                    out resolved))
+                {
+                    return resolved;
+                }
+            }
+        }
+
+        throw new InvalidOperationException("WORKER_ENVIRONMENT_INVALID");
+    }
+
+    private static bool TryPrepareCandidate(
+        string? profile,
+        string? localData,
+        string windowsDirectory,
+        bool allowCreateProfileRoot,
+        out (string ProfileDirectory, string LocalAppDataDirectory) resolved)
+    {
+        resolved = default;
+        if (!PowerShellRequest.IsLocalDirectory(profile) || !PowerShellRequest.IsLocalDirectory(localData))
+            return false;
+
+        var fullProfile = Path.GetFullPath(profile!).TrimEnd('\\');
+        var fullLocalData = Path.GetFullPath(localData!).TrimEnd('\\');
+        if (!string.IsNullOrWhiteSpace(windowsDirectory))
+        {
+            var fullWindows = Path.GetFullPath(windowsDirectory).TrimEnd('\\') + '\\';
+            // Never treat C:\Windows\system32\config\systemprofile or C:\Windows\ServiceProfiles as a dedicated worker profile.
+            if (fullProfile.StartsWith(fullWindows, StringComparison.OrdinalIgnoreCase)
+                || fullLocalData.StartsWith(fullWindows, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        var roamingData = Path.Combine(fullProfile, "AppData", "Roaming");
+        var tempDirectory = Path.Combine(fullLocalData, "Temp");
+        if (!PowerShellRequest.IsLocalDirectory(roamingData) || !PowerShellRequest.IsLocalDirectory(tempDirectory))
+            return false;
+
+        try
+        {
+            if (!allowCreateProfileRoot && !Directory.Exists(fullProfile))
+                return false;
+
+            RejectReparseAncestors(fullProfile);
+            if (allowCreateProfileRoot && !Directory.Exists(fullProfile))
+                Directory.CreateDirectory(fullProfile);
+
+            Directory.CreateDirectory(roamingData);
+            Directory.CreateDirectory(fullLocalData);
+            Directory.CreateDirectory(tempDirectory);
+            RejectReparseAncestors(roamingData);
+            RejectReparseAncestors(tempDirectory);
+
+            var probePath = Path.Combine(tempDirectory, $".jts-probe-{Guid.NewGuid():N}.tmp");
+            using (new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 16, FileOptions.DeleteOnClose))
+            {
+            }
+
+            resolved = (fullProfile, fullLocalData);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static void RejectReparseAncestors(string path)
+    {
+        for (string? current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+        {
+            if (Directory.Exists(current) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("WORKER_ENVIRONMENT_INVALID");
         }
     }
 }

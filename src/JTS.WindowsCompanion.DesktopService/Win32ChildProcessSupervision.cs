@@ -86,6 +86,55 @@ internal static class Win32TokenHelpers
 {
     private const int TokenUserClass = 1;
     private const int TokenSessionIdClass = 12;
+    private const uint TokenAdjustPrivileges = 0x0020u;
+    private const uint TokenQuery = 0x0008u;
+    private const uint SePrivilegeEnabled = 0x00000002u;
+
+    public static readonly string[] CrossSessionLaunchPrivileges =
+    [
+        "SeTcbPrivilege",
+        "SeAssignPrimaryTokenPrivilege",
+        "SeIncreaseQuotaPrivilege",
+    ];
+
+    public static bool IsCurrentProcessLocalSystem()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.IsSystem
+            && string.Equals(identity.User?.Value, DesktopNamedPipeSecurity.LocalSystemSid, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static void EnableCurrentProcessPrivilegesIfPresent(params string[] privilegeNames)
+    {
+        if (privilegeNames is null || privilegeNames.Length == 0)
+        {
+            return;
+        }
+
+        if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out var token))
+        {
+            return;
+        }
+
+        using (token)
+        {
+            foreach (var name in privilegeNames)
+            {
+                if (string.IsNullOrWhiteSpace(name) || !LookupPrivilegeValueW(null, name, out var luid))
+                {
+                    continue;
+                }
+
+                var tp = new TokenPrivilegesSingle
+                {
+                    PrivilegeCount = 1u,
+                    Luid = luid,
+                    Attributes = SePrivilegeEnabled,
+                };
+                _ = AdjustTokenPrivileges(token, disableAllPrivileges: false, ref tp, 0u, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+    }
 
     public static void RequireLocalSystemServiceIdentity(bool requireSessionZero = false)
     {
@@ -179,8 +228,50 @@ internal static class Win32TokenHelpers
         public SidAndAttributes User;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivilegesSingle
+    {
+        public uint PrivilegeCount;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentProcessId();
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(
+        IntPtr processHandle,
+        uint desiredAccess,
+        out SafeAccessTokenHandle tokenHandle);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupPrivilegeValueW(
+        string? lpSystemName,
+        string lpName,
+        out Luid lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AdjustTokenPrivileges(
+        SafeAccessTokenHandle tokenHandle,
+        [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
+        ref TokenPrivilegesSingle newState,
+        uint bufferLength,
+        IntPtr previousState,
+        IntPtr returnLength);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -381,6 +472,7 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
 
         EnsureExecutableLockHeld();
         Win32TokenHelpers.RequireLocalSystemServiceIdentity();
+        Win32TokenHelpers.EnableCurrentProcessPrivilegesIfPresent(Win32TokenHelpers.CrossSessionLaunchPrivileges);
         _onSystemProcessLaunchAttempted?.Invoke();
 
         if (!OpenProcessToken(
@@ -447,6 +539,10 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
 
         ArgumentException.ThrowIfNullOrWhiteSpace(sharedRootPath);
         EnsureExecutableLockHeld();
+        if (Win32TokenHelpers.IsCurrentProcessLocalSystem())
+        {
+            Win32TokenHelpers.EnableCurrentProcessPrivilegesIfPresent(Win32TokenHelpers.CrossSessionLaunchPrivileges);
+        }
 
         // Fail-closed rule: query the interactive user's real logon token via WTSQueryUserToken.
         // If no interactive user is logged in (ERROR_NO_TOKEN), return unavailable and NEVER fall back to SYSTEM!
@@ -526,6 +622,10 @@ public sealed class Win32DesktopChildProcessLauncher : IDesktopChildProcessLaunc
         }
 
         EnsureExecutableLockHeld();
+        if (Win32TokenHelpers.IsCurrentProcessLocalSystem())
+        {
+            Win32TokenHelpers.EnableCurrentProcessPrivilegesIfPresent(Win32TokenHelpers.CrossSessionLaunchPrivileges);
+        }
 
         // CRITICAL SECURITY INVARIANT: Query the interactive user's real logon token via WTSQueryUserToken.
         // If no interactive user is logged in, return "unavailable" and NEVER run UI as LocalSystem (S-1-5-18)!

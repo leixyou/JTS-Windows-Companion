@@ -32,7 +32,8 @@ internal static class ServiceLaunchEngine
         var arguments = WorkerLaunchArguments.Encode(descriptor);
         token.ThrowIfCancellationRequested();
         WorkerServicePolicy.RequireStopped(operations.ReadState()); // Never adopt or terminate a pre-existing Worker.
-        var startedAfter = DateTime.UtcNow.ToFileTimeUtc();
+        // Account for Windows kernel coarse EPROCESS CreateTime (~15.625ms tick) vs precise DateTime.UtcNow after RequireStopped.
+        var startedAfter = DateTime.UtcNow.AddMilliseconds(-100).ToFileTimeUtc();
         StartOutcome outcome;
         try
         {

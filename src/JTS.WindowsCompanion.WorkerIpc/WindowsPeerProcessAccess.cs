@@ -40,8 +40,14 @@ internal static class WindowsPeerProcessAccess
             var acl = security.DiscretionaryAcl ?? throw new WorkerIpcException();
             var peer = new SecurityIdentifier(sid);
             for (var i = 0; i < acl.Count; i++)
+            {
                 if (acl[i] is CommonAce ace && ace.SecurityIdentifier == peer)
+                {
+                    if (!ace.IsCallback && ace.AceFlags == AceFlags.None && ace.AceQualifier == AceQualifier.AccessAllowed && ace.AccessMask == rights)
+                        return;
                     throw new WorkerIpcException(); // Unexpected pre-existing peer rights must be audited, not merged silently.
+                }
+            }
             var insertion = 0;
             while (insertion < acl.Count && acl[insertion] is CommonAce existing && existing.AceQualifier == AceQualifier.AccessDenied) insertion++;
             acl.InsertAce(insertion, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, peer, false, null));

@@ -16,6 +16,9 @@ internal static class InstallationPublishedContract
     internal static string BuildSharedDirectorySddl(string authoritySid, string workerSid)
         => AdminAcl + $"(A;OICI;FA;;;{authoritySid})(A;OICI;FA;;;{workerSid})" + InteractiveModifyAce;
 
+    internal static string BuildWorkerProfileDirectorySddl(string workerSid)
+        => AdminAcl + $"(A;OICI;FA;;;{workerSid})";
+
     internal static byte[] SerializeAuthorityConfiguration(InstallSnapshot snapshot, string programDirectory)
     {
         snapshot.Validate();
@@ -67,7 +70,7 @@ internal sealed class WindowsInstallationStorage : IDisposable
     internal string Live => Path.Combine(Root, "authority");
     internal string JournalPath => Path.Combine(Root, ".install", "transaction.json");
     private readonly FileStream _lease;
-    private bool _programOwned, _stageOwned, _sharedOwned, _published;
+    private bool _programOwned, _stageOwned, _sharedOwned, _workerProfileOwned, _published;
     internal WindowsInstallationStorage(Guid enrollment)
     {
         ProgramDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "JTS Terminal", "Companion25", enrollment.ToString("D"));
@@ -116,12 +119,19 @@ internal sealed class WindowsInstallationStorage : IDisposable
         WriteNew(Path.Combine(State, "authority.json"), configBytes);
         CreateNew(Path.Combine(Root, "shared"), InstallationPublishedContract.BuildSharedDirectorySddl(snapshot.Authority!.Sid, snapshot.Worker!.Sid));
         _sharedOwned = true;
+        var workerProfileDir = Path.Combine(Root, "worker-profile");
+        if (!Directory.Exists(workerProfileDir))
+        {
+            CreateNew(workerProfileDir, InstallationPublishedContract.BuildWorkerProfileDirectorySddl(snapshot.Worker!.Sid));
+            _workerProfileOwned = true;
+        }
         Directory.Move(State, Live); _published = true;
     }
     internal void RetainFailedFiles()
     {
         // Recoverable quarantine, not recursive deletion; only paths this in-process transaction created.
         if (_published) { RequireAbsent(Stage + ".failed-live"); Directory.Move(Live, Stage + ".failed-live"); _published = false; }
+        if (_workerProfileOwned) { RequireAbsent(Stage + ".failed-worker-profile"); Directory.Move(Path.Combine(Root, "worker-profile"), Stage + ".failed-worker-profile"); _workerProfileOwned = false; }
         if (_sharedOwned) { RequireAbsent(Stage + ".failed-shared"); Directory.Move(Path.Combine(Root, "shared"), Stage + ".failed-shared"); _sharedOwned = false; }
         if (_stageOwned) { RequireAbsent(Stage + ".failed"); Directory.Move(Stage, Stage + ".failed"); _stageOwned = false; }
         if (_programOwned) { RequireAbsent(ProgramDirectory + ".failed"); Directory.Move(ProgramDirectory, ProgramDirectory + ".failed"); _programOwned = false; }
