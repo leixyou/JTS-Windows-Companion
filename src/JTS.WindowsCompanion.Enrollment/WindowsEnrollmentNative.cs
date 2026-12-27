@@ -28,15 +28,47 @@ internal static class WindowsEnrollmentNative
     }
     internal static void VerifyClient(NamedPipeServerStream pipe)
     {
-        Require(GetClientProcessId(pipe.SafePipeHandle, out var pid)); Require(ProcessIdToSessionId(pid, out var processSession));
+        Require(GetClientProcessId(pipe.SafePipeHandle, out _)); Require(GetClientSessionId(pipe.SafePipeHandle, out var processSession));
         // Identification-only impersonation is used solely to inspect the actual client token, never for authority work.
+        // Win32 CheckTokenMembership (WindowsPrincipal.IsInRole) rejects SecurityIdentification tokens with
+        // ERROR_BAD_IMPERSONATION_LEVEL (1346), and ProcessIdToSessionId fails with ERROR_ACCESS_DENIED (5) from the
+        // Medium-integrity authority service against an elevated administrator client PID.
         pipe.RunAsClient(() =>
         {
             using var identity = WindowsIdentity.GetCurrent();
             var session = TokenInteger(identity.AccessToken, 12); var elevated = TokenInteger(identity.AccessToken, 20) != 0;
             EnrollmentCallerPolicy.Require(identity.User?.Value, identity.IsSystem,
-                new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator), elevated, session, checked((int)processSession));
+                HasEnabledAdministratorGroup(identity.AccessToken), elevated, session, checked((int)processSession));
         });
+    }
+
+    internal static bool HasEnabledAdministratorGroup(SafeAccessTokenHandle token)
+    {
+        _ = GetTokenInformationBuffer(token, 2, IntPtr.Zero, 0, out var needed);
+        if (needed is < 8 or > 1_048_576) throw Denied();
+        var buffer = Marshal.AllocHGlobal(needed);
+        try
+        {
+            Require(GetTokenInformationBuffer(token, 2, buffer, needed, out _));
+            var count = Marshal.ReadInt32(buffer);
+            if (count is < 0 or > 4096 || 8L + count * 16L > needed) throw Denied();
+            for (var i = 0; i < count; i++)
+            {
+                var sid = new SecurityIdentifier(Marshal.ReadIntPtr(buffer, 8 + 16 * i)).Value;
+                var attributes = unchecked((uint)Marshal.ReadInt32(buffer, 8 + 16 * i + 8));
+                if (string.Equals(sid, "S-1-5-32-544", StringComparison.Ordinal)
+                    && (attributes & 0x00000004u) != 0
+                    && (attributes & 0x00000010u) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
     internal static async Task<NamedPipeClientStream> ConnectAsync(CancellationToken token)
     {
@@ -85,12 +117,14 @@ internal static class WindowsEnrollmentNative
     private static extern SafePipeHandle OpenPipe(string name, uint access, uint share, IntPtr attributes, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", EntryPoint = "GetNamedPipeClientProcessId", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetClientProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", EntryPoint = "GetNamedPipeClientSessionId", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetClientSessionId(SafePipeHandle pipe, out uint session);
     [DllImport("kernel32.dll", EntryPoint = "GetNamedPipeServerProcessId", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetServerProcessId(SafePipeHandle pipe, out uint pid);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ProcessIdToSessionId(uint pid, out uint session);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int type, out int value, int size, out int needed);
+    [DllImport("advapi32.dll", EntryPoint = "GetTokenInformation", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformationBuffer(SafeAccessTokenHandle token, int type, IntPtr buffer, int size, out int needed);
     [DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ServiceHandle OpenManager(string? machine, string? database, uint access);
     [DllImport("advapi32.dll", EntryPoint = "OpenServiceW", CharSet = CharSet.Unicode, SetLastError = true)]

@@ -47,6 +47,24 @@ public sealed class WindowsEnrollmentPipeTests
         }
         else { timeout.Cancel(); try { await accept; } catch (OperationCanceledException) { } }
     }
+    [WindowsEnrollmentFact]
+    public void SecurityIdentificationTokenMatchesPrimaryTokenAdministratorMembership()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
+        var expectedAdmin = new WindowsPrincipal(current).IsInRole(WindowsBuiltInRole.Administrator);
+        Assert.True(DuplicateToken(current.AccessToken, 1 /* SecurityIdentification */, out var idToken));
+        using (idToken)
+        {
+            Assert.Equal(expectedAdmin, WindowsEnrollmentNative.HasEnabledAdministratorGroup(idToken));
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateToken(SafeAccessTokenHandle existingToken, int impersonationLevel, out SafeAccessTokenHandle duplicateToken);
+
     [SupportedOSPlatform("windows")]
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafePipeHandle OpenPipe(string name, uint access, uint share, IntPtr attributes, uint disposition, uint flags, IntPtr template);
