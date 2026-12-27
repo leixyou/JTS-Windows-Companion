@@ -33,11 +33,16 @@ public sealed class InputAndCredentialTests
             ledger.Consume(obs1, gen, currentSessionId: 1, t0.AddSeconds(3)));
         Assert.Equal(DesktopErrorCodes.ObservationStale, replayEx.ErrorCode);
 
-        // 10-second expiry
+        // 30-second actionable window allows multi-step AI vision reasoning before expiring
+        var obsStillValid = Guid.NewGuid();
+        ledger.Record(obsStillValid, Guid.NewGuid(), gen, sessionId: 1, bounds, t0);
+        Assert.Equal(obsStillValid, ledger.Consume(obsStillValid, gen, currentSessionId: 1, t0.AddSeconds(25)).ObservationId);
+
+        // 30-second expiry
         var obsExpired = Guid.NewGuid();
         ledger.Record(obsExpired, Guid.NewGuid(), gen, sessionId: 1, bounds, t0);
         var expiredEx = Assert.Throws<DesktopOperationException>(() =>
-            ledger.Consume(obsExpired, gen, currentSessionId: 1, t0.AddSeconds(10.1)));
+            ledger.Consume(obsExpired, gen, currentSessionId: 1, t0.AddSeconds(30.1)));
         Assert.Equal(DesktopErrorCodes.ObservationStale, expiredEx.ErrorCode);
 
         // Generation mismatch

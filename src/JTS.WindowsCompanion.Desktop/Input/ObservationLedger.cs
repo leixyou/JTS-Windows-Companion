@@ -11,14 +11,14 @@ public sealed record ObservationRecord(
     DateTimeOffset CapturedAt);
 
 /// <summary>
-/// Bounded (max 128), 10-second TTL, single-use actionable observation ledger.
+/// Bounded (max 128), 30-second TTL, single-use actionable observation ledger.
 /// Every action or fillCredential request atomically consumes its observationID so no stale,
 /// cross-session, or replayed input can ever execute.
 /// </summary>
 public sealed class ObservationLedger
 {
     public const int MaximumEntries = 128;
-    public static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(30);
 
     private readonly object _gate = new();
     private readonly Dictionary<Guid, ObservationRecord> _entries = new();
@@ -124,7 +124,7 @@ public sealed class ObservationLedger
         {
             throw new DesktopOperationException(
                 DesktopErrorCodes.ObservationStale,
-                "Observation has exceeded its 10-second actionable lifetime.");
+                $"Observation has exceeded its {(int)_ttl.TotalSeconds}-second actionable lifetime.");
         }
 
         return entry;
